@@ -4,7 +4,8 @@ Pharmacy stock, sales, expiry and money records. Runs as a web app (`docs/`) and
 
 ## Web app
 
-Served by GitHub Pages from `docs/` on the `main` branch (repository Settings, Pages, "Deploy from a branch").
+Served by GitHub Pages from the `main` branch, top folder (repository Settings, Pages, "Deploy from a branch").
+`index.html` there forwards to the built app in `docs/`.
 After the first visit it opens without internet and can be added to the home screen.
 
 Records are stored **only in the browser that made them**. Nothing is sent to GitHub or any server, so two devices do not
