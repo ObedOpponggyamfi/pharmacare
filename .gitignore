@@ -1,0 +1,15 @@
+# signing key and password: never commit
+android/release.jks
+android/keystore-password.txt
+*.jks
+*.keystore
+# build output
+*.apk
+*.idsig
+android/build/
+android/assets/
+lib/node_modules/
+out/
+test/out/
+test/*.png
+test/dec.mjs
