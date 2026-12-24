@@ -15,7 +15,8 @@ const chips = (a, opts, on) => `<div class="chips">${opts.map(([v, t]) => `<butt
 const label = p => h(Core.label(p));
 const units = (n, u) => `${Number(n).toLocaleString('en-GB')} ${h(u).toLowerCase()}${n === 1 || /s$/i.test(u) ? '' : 's'}`;
 const expTag = d => { const n = daysTo(d); return n < 0 ? '<span class="tag red">Expired</span>' : n <= 90 ? `<span class="tag ${n <= 30 ? 'red' : ''}">${n === 0 ? 'Expires today' : `Expires in ${n} day${n === 1 ? '' : 's'}`}</span>` : ''; };
-const METHODS = [['cash', 'Cash'], ['momo', 'Mobile money']], METHODS3 = [...METHODS, ['bank', 'Bank']];
+const METHODS = [['cash', 'Cash'], ['momo', 'Mobile money']], METHODS3 = [...METHODS, ['bank', 'Bank']], METHODS_IN = [...METHODS, ['card', 'Card']];
+const WIDE = matchMedia('(min-width: 900px)'), mouse = () => matchMedia('(pointer: fine)').matches;
 const EXP = ['Rent', 'Salaries', 'Electricity', 'Water', 'Transport', 'Phone and data', 'Licences and fees', 'Repairs', 'Taxes', 'Other'];
 
 const App = {
@@ -30,19 +31,25 @@ const App = {
     App.stack.pop(); App.render(true); return true;
   },
   render(keep) {
-    const c = App.cur, V = Views[c.v], m0 = $('main'), y = keep && m0 ? (c.y || 0) : 0;
+    const c = App.cur, V = Views[c.v], m0 = $('main'), y = keep && m0 ? (c.y || 0) : 0, panes = keep ? $$('.till .scroll').map(e => e.scrollTop) : [];
+    document.body.classList.toggle('till-on', c.v === 'sell' && WIDE.matches);
     const r = V.f(c), tabs = [['home', 'Home'], ['sell', 'Sell'], ['stock', 'Stock'], ['reports', 'Reports'], ['more', 'More']].filter(t => t[0] !== 'reports' || Core.can('reports'));
     const root = (App.stack[1] || App.stack[0]).v;
     $('#app').innerHTML = `<header>${App.stack.length > 2 ? `<button class="ib" data-a="back" aria-label="Back">${ic('back')}</button>` : ''}<h1>${h(r.title)}</h1>${r.tools || ''}${App.stack.length === 1 ? `<button class="ib" data-a="lock" aria-label="Lock">${ic('lock')}</button>` : ''}</header>
       <main>${r.body}</main>${r.foot ? `<div class="pay">${r.foot}</div>` : ''}<nav style="grid-template-columns:repeat(${tabs.length},1fr)">${tabs.map(([v, t]) => `<button data-a="tab" data-v="${v}" class="${root === v ? 'on' : ''}" ${root === v ? 'aria-current="page"' : ''}>${ic(v === 'reports' ? 'chart' : v)}${t}</button>`).join('')}</nav>`;
     const m = $('main'); m.scrollTop = y; m.onscroll = () => { c.y = m.scrollTop; };
+    $$('.till .scroll').forEach((e, i) => { e.scrollTop = panes[i] || 0; });
+    const added = App.added && $(`.line[data-p="${App.added}"]`); if (added) { if (WIDE.matches) added.scrollIntoView({ block: 'nearest' }); added.classList.add('new'); } App.added = null;
+    App.focusTill();
   },
+  // on a computer the search box stays ready, so typing or a USB scanner goes straight in
+  focusTill() { if (!App.locked && !App.sheets.length && App.cur.v === 'sell' && WIDE.matches && mouse()) $('[data-i=sellq]')?.focus({ preventScroll: true }); },
   refresh() { App.render(true); },
   // ---- sheets ----
-  open(s) { const e = document.createElement('div'); e.className = 'sheet ' + (s.cls || ''); e.setAttribute('role', 'dialog'); s.el = e; App.sheets.push(s); $('#sheets').append(e); App.paint(s); return s; },
+  open(s) { document.activeElement?.blur?.(); const e = document.createElement('div'); e.className = 'sheet ' + (s.cls || ''); e.setAttribute('role', 'dialog'); s.el = e; App.sheets.push(s); $('#sheets').append(e); App.paint(s); return s; },
   paint(s) { const y = $('main', s.el)?.scrollTop || 0; s.el.innerHTML = `<header><button class="ib" data-a="close" aria-label="Close">${ic('x')}</button><h1>${h(s.title)}</h1>${s.tools || ''}</header>${s.raw ? s.raw() : `<main><div class="er"></div>${s.body()}</main>${s.foot ? `<footer>${s.foot()}</footer>` : ''}`}`; if ($('main', s.el)) $('main', s.el).scrollTop = y; s.after?.(s.el); },
   get sheet() { return App.sheets[App.sheets.length - 1]; },
-  close() { const s = App.sheets.pop(); if (s) { s.onclose?.(); s.el.remove(); } },
+  close() { const s = App.sheets.pop(); if (s) { s.onclose?.(); s.el.remove(); App.focusTill(); } },
   closeAll() { while (App.sheets.length) App.close(); },
   error(m) { const s = App.sheet, e = s && $('.er', s.el); if (e) { e.innerHTML = `<div class="err" role="alert">${h(m)}</div>`; $('main', s.el).scrollTop = 0; } else App.toast(m); },
   // fields: [name, label, type, {v, opts, hint, half}]
@@ -81,7 +88,19 @@ const App = {
     if (l) l.count++; else App.cart.push({ product_id: p.id, mode, count: 1 });
     const need = App.cart.filter(x => x.product_id === p.id).reduce((a, x) => a + x.count * (x.mode === 'pack' ? p.pack_size : 1), 0);
     if (need > p.sellable) { if (l) l.count--; else App.cart.pop(); App.toast(p.stock > p.sellable && !p.sellable ? `${Core.label(p)}: all stock has expired` : `Only ${p.sellable} of ${Core.label(p)} in stock`); return false; }
-    App.saveCart(); return true;
+    App.added = p.id; App.saveCart(); return true;
+  },
+  // a scanned box is sold as a pack when a pack price is set
+  scanMode: p => p.pack_size > 1 && p.pack_price && p.sellable >= p.pack_size ? 'pack' : 'unit',
+  scanned(code) { // from a USB or Bluetooth scanner
+    const p = Core.byBarcode(code); if (!p) return App.toast('This barcode is not in your products');
+    const v = App.cur.v; if (v === 'stock' || v === 'product') return App.go('product', p.id);
+    if (!Core.can('sell') || !App.add(p, App.scanMode(p))) return;
+    App.beep(); App.toast(`Added ${Core.label(p)}`); if (v !== 'sell') App.tab('sell'); else { App.cur.q = ''; App.render(true); }
+  },
+  async print(sale) {
+    const W = +Core.get('paper', '80');
+    if (window.WEB && mouse()) Files.printSlip(Files.slip(sale), W); else NB.printPdf(`Receipt ${sale.id}`, await Files.receipt(sale, W));
   },
   cartInfo() { const L = App.cart.map(l => { const p = Core.product(l.product_id); return p && p.active ? { ...l, p, price: Core.linePrice(p, l.mode) } : null; }).filter(Boolean); return { L, total: L.reduce((a, l) => a + l.price * l.count, 0) }; },
 
@@ -166,7 +185,7 @@ const App = {
   },
   W: [['shop', 'Pharmacy name'], ['phone', 'Phone', 'tel', { half: 1 }], ['address', 'Location', 'text', { half: 1 }], ['name', 'Your name (owner)'], ['pin', 'Choose a PIN', 'pin', { half: 1, hint: '4 to 6 digits' }], ['pin2', 'Repeat the PIN', 'pin', { half: 1 }]],
   lock() {
-    App.locked = true; Core.user = null; App.closeAll(); App.pin = '';
+    App.locked = true; Core.user = null; App.closeAll(); App.pin = ''; document.body.classList.remove('till-on');
     const us = DB.q("SELECT id, name FROM users WHERE active=1 ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'pharmacist' THEN 1 ELSE 2 END, name");
     if (!us.some(u => u.id === App.uid)) App.uid = us[0].id;
     $('#app').innerHTML = `<div class="lock"><h1>${h(Core.get('shop'))}</h1>${chips('who', us.map(u => [String(u.id), u.name]), String(App.uid))}<div class="dots" aria-hidden="true"></div><div class="pin" role="alert"></div>
@@ -187,31 +206,42 @@ const drow = (d, own, a = 'addDrug') => item(own[d.ref] ? 'product' : a, own[d.r
 const fromList = (q, n = 25, a) => { if (!Core.can('stock') || q.trim().length < 2) return ''; const own = Drugs.owned(), r = Drugs.search(q).filter(d => !own[d.ref]); return r.length ? `<h2>From the drug list</h2><div class="list">${r.slice(0, n).map(d => drow(d, own, a)).join('')}</div>${r.length > n ? `<p class="muted small" style="padding:10px 0">${r.length - n} more. Add the strength or form to narrow it down.</p>` : ''}` : ''; };
 const mine = () => Core.can('*') ? '' : ` AND s.user_id=${Core.user.id}`;
 
+const basketLines = L => L.map((l, i) => `<div class="line" data-p="${l.product_id}"><div class="row"><div class="g b">${label(l.p)}</div><div class="b">${money(l.price * l.count)}</div></div><div class="row"><div class="g">${l.p.pack_size > 1 ? `<div class="seg"><button data-a="mode" data-v="${i}|unit" class="${l.mode === 'unit' ? 'on' : ''}">${h(l.p.unit)}</button><button data-a="mode" data-v="${i}|pack" class="${l.mode === 'pack' ? 'on' : ''}">${h(l.p.pack)} of ${l.p.pack_size}</button></div>` : `<span class="muted">${money(l.price)} each</span>`}</div><div class="step"><button data-a="dec" data-v="${i}" aria-label="One less">−</button><input inputmode="numeric" data-i="count" data-v="${i}" value="${l.count}" aria-label="Quantity"><button data-a="inc" data-v="${i}" aria-label="One more">+</button></div></div></div>`).join('');
+const tiles = list => `<div class="tiles">${list.map(p => `<button class="tile" data-a="addCart" data-v="${p.id}"><span>${label(p)}</span><b>${money(p.price)}</b></button>`).join('')}</div>`;
+
 const Views = {
   home: { f() {
     const own = Core.can('*'), s = Core.summary(today(), today()), ps = Core.products(), low = ps.filter(p => p.sellable <= p.min_stock && (p.min_stock > 0 || p.stock > 0)), sh = Core.shelf(), tv = sh.reduce((a, x) => a + x.value, 0);
-    const exp = sh[0].n, soon = sh[1].n, my = own ? s : DB.one('SELECT COUNT(*) n, COALESCE(SUM(total),0) sales, COALESCE(SUM(cash),0) cash, COALESCE(SUM(momo),0) momo, COALESCE(SUM(credit),0) credit FROM sales s WHERE ts>=? ' + mine(), today());
+    const exp = sh[0].n, soon = sh[1].n, my = own ? s : DB.one('SELECT COUNT(*) n, COALESCE(SUM(total),0) sales, COALESCE(SUM(cash),0) cash, COALESCE(SUM(momo),0) momo, COALESCE(SUM(card),0) card, COALESCE(SUM(credit),0) credit FROM sales s WHERE ts>=? ' + mine(), today());
     const lb = Core.get('last_backup'), bd = lb ? -daysTo(lb) : null, notes = [];
+    const open = Core.waiting(); if (open) notes.push(['', 'go', 'orders', `${open} online order${open > 1 ? 's' : ''} open`, 'Check, pack and deliver']);
     if (exp) notes.push(['bad', 'stockf', 'expired', `${exp} expired batch${exp > 1 ? 'es' : ''} still on the shelf`, 'Remove and record them']);
     if (low.length) notes.push(['', 'stockf', 'low', `${low.length} product${low.length > 1 ? 's' : ''} low or out of stock`, 'See what to reorder']);
     if (own && ps.length && (bd === null || bd >= 7)) notes.push(['', 'backup', '', bd === null ? `No backup saved outside this ${window.WEB ? 'browser' : 'phone'}` : `Last backup was ${bd} days ago`, window.WEB ? 'Clearing the browser data would erase your records' : 'A lost phone means lost records']);
-    return { title: Core.get('shop'), body: `<section class="takings"><div class="muted">${own ? 'Sales today' : 'Your sales today'}</div><div class="n">${money(my.sales)}</div><dl>${own ? `<div><dt>Gross profit</dt><dd>${money(s.gross)}</dd></div>` : `<div><dt>Receipts</dt><dd>${my.n}</dd></div>`}<div><dt>Cash</dt><dd>${money(my.cash)}</dd></div><div><dt>Mobile money</dt><dd>${money(my.momo)}</dd></div></dl></section>
+    return { title: Core.get('shop'), body: `<section class="takings"><div class="muted">${own ? 'Sales today' : 'Your sales today'}</div><div class="n">${money(my.sales)}</div><dl class="${my.card ? 'four' : ''}">${own ? `<div><dt>Gross profit</dt><dd>${money(s.gross)}</dd></div>` : `<div><dt>Receipts</dt><dd>${my.n}</dd></div>`}<div><dt>Cash</dt><dd>${money(my.cash)}</dd></div><div><dt>Mobile money</dt><dd>${money(my.momo)}</dd></div>${my.card ? `<div><dt>Card</dt><dd>${money(my.card)}</dd></div>` : ''}</dl></section>
       ${!ps.length && Core.can('stock') ? empty('Add your first medicine', 'Pick what you sell from the drug list and set your prices.', btn('tab', 'Open the drug list', { v: 'stock' })) : `<div class="search" style="margin:16px 0 0"><button class="fake" data-a="sellSearch">Search a drug to sell</button>${btn('homeScan', '', { icon: 'scan' }).replace('<button', '<button aria-label="Scan barcode to sell"')}</div><div class="btns">${btn('tab', 'New sale', { v: 'sell', icon: 'sell' })}${Core.can('stock') ? btn('receive', 'Receive stock', { c: 'alt', icon: 'stock' }) : ''}</div>${Core.can('advise') ? btn('go', 'Symptom guide', { v: 'guide', c: 'alt full' }) : ''}`}
       ${notes.map(n => `<button class="notice ${n[0]}" data-a="${n[1]}" data-v="${n[2]}"><span class="g" style="flex:1"><span class="b">${n[3]}</span><br><span class="small">${n[4]}</span></span>${ic('next')}</button>`).join('')}
       ${tv > 0 && Core.can('stock') ? `<h2>Stock by time to expiry</h2><div class="shelf" role="img" aria-label="Stock by time to expiry">${sh.map((x, i) => x.n ? `<i class="s${i}" style="flex:${Math.max(x.value, tv * .01)} 1 0"></i>` : '').join('')}</div><div class="legend">${sh.map((x, i) => x.n ? `<button data-a="stockf" data-v="${i === 0 ? 'expired' : i < 4 ? 'expiring' : 'all'}"><span class="sw s${i}"></span><span style="flex:1">${['Expired', 'Within 30 days', '31 to 90 days', '3 to 6 months', 'Over 6 months'][i]}</span><span class="muted">${x.n} batch${x.n > 1 ? 'es' : ''}</span>${own ? `<span class="b r" style="min-width:104px">${money(x.value)}</span>` : ''}</button>` : '').join('')}</div>` : ''}` };
   } },
 
   sell: { f(c) {
-    const { L, total } = App.cartInfo(); c.q = c.q || '';
-    const n = L.reduce((a, l) => a + l.count, 0);
-    return { title: 'New sale', tools: L.length ? `<button class="ib" data-a="clearCart" aria-label="Empty the basket">${ic('bin')}</button>` : '',
-      body: `<div class="search"><input type="search" data-i="sellq" value="${h(c.q)}" placeholder="Medicine name or barcode" aria-label="Search medicines" autocomplete="off">${btn('scanSell', '', { icon: 'scan' }).replace('<button', '<button aria-label="Scan barcode"')}</div><div id="res">${Views.sell.res(c, L)}</div>`,
-      foot: L.length ? btn('checkout', `Take payment ${money(total)}`, { c: 'full' }) + `<div class="muted small" style="text-align:center;margin-top:4px">${n} item${n > 1 ? 's' : ''} in the basket</div>` : '' };
+    const { L, total } = App.cartInfo(), held = Core.held().length; c.q = c.q || '';
+    const n = L.reduce((a, l) => a + l.count, 0), count = `${n} item${n > 1 ? 's' : ''} in the basket`;
+    const tools = `${held ? `<button class="hb" data-a="held">On hold (${held})</button>` : ''}${L.length ? `<button class="ib" data-a="clearCart" aria-label="Empty the basket">${ic('bin')}</button>` : ''}`;
+    const search = `<div class="search"><input type="search" data-i="sellq" value="${h(c.q)}" placeholder="Medicine name or barcode" aria-label="Search medicines" autocomplete="off">${btn('scanSell', '', { icon: 'scan' }).replace('<button', '<button aria-label="Scan barcode with the camera"')}</div>`;
+    if (WIDE.matches) return { title: 'Till', tools, body: `<div class="till"><section>${search}<div id="res" class="scroll">${Views.sell.res(c, L)}</div></section>
+      <section class="basket" aria-label="Basket"><div class="scroll">${L.length ? basketLines(L) : empty('The basket is empty', 'Scan a barcode, search, or tap a medicine.')}</div>
+      <div class="kv big"><span>Total<br><span class="muted small">${n ? count : ''}</span></span><span>${money(total)}</span></div>
+      <div class="btns">${btn('hold', 'Hold', { c: 'alt', dis: !L.length })}${btn('checkout', 'Take payment', { c: 'pay2', dis: !L.length })}</div>
+      ${mouse() ? '<p class="muted small keys"><kbd>F2</kbd> search <kbd>F4</kbd> hold <kbd>F8</kbd> on hold <kbd>F9</kbd> pay</p>' : ''}</section></div>` };
+    return { title: 'New sale', tools, body: `${search}<div id="res">${Views.sell.res(c, L)}</div>`,
+      foot: L.length ? btn('checkout', `Take payment ${money(total)}`, { c: 'full' }) + `<div class="muted small" style="text-align:center;margin-top:4px">${count}</div>` : '' };
   }, res(c, L) {
     if (c.q.trim()) { const r = Core.search(c.q), x = fromList(c.q); return r.length || x ? (r.length ? `<div class="list">${r.map(p => prow(p, 'addCart')).join('')}</div>` : '<p class="muted">Not in your stock yet.</p>') + x : empty('No match', `Nothing in stock is called “${h(c.q)}”.`, Core.can('stock') ? btn('editProduct', 'Add product', { c: 'alt' }) : ''); }
-    if (L.length) return L.map((l, i) => `<div class="line"><div class="row"><div class="g b">${label(l.p)}</div><div class="b">${money(l.price * l.count)}</div></div><div class="row"><div class="g">${l.p.pack_size > 1 ? `<div class="seg"><button data-a="mode" data-v="${i}|unit" class="${l.mode === 'unit' ? 'on' : ''}">${h(l.p.unit)}</button><button data-a="mode" data-v="${i}|pack" class="${l.mode === 'pack' ? 'on' : ''}">${h(l.p.pack)} of ${l.p.pack_size}</button></div>` : `<span class="muted">${money(l.price)} each</span>`}</div><div class="step"><button data-a="dec" data-v="${i}" aria-label="One less">−</button><input inputmode="numeric" data-i="count" data-v="${i}" value="${l.count}" aria-label="Quantity"><button data-a="inc" data-v="${i}" aria-label="One more">+</button></div></div></div>`).join('');
-    const top = DB.q("SELECT product_id FROM movements WHERE type='sale' AND ts>=? GROUP BY product_id ORDER BY COUNT(*) DESC LIMIT 12", addDays(today(), -30)).map(r => Core.product(r.product_id)).filter(p => p.active);
-    return top.length ? `<h2>Often sold</h2><div class="list">${top.map(p => prow(p, 'addCart')).join('')}</div>` : empty('The basket is empty', 'Search for a medicine or scan its barcode to start.');
+    const wide = WIDE.matches, q = Core.quick(wide ? 24 : 8), grid = q.length ? `<h2>Tap to add</h2>${tiles(q)}` : '';
+    if (wide) return grid || empty('Nothing to sell yet', 'Add stock first.');
+    if (L.length) return basketLines(L) + `<div class="btns">${btn('hold', 'Hold this sale', { c: 'alt' })}</div>` + grid;
+    return grid || empty('The basket is empty', 'Search for a medicine or scan its barcode to start.');
   } },
 
   stock: { f(c) {
@@ -250,7 +280,7 @@ const Views = {
   } },
 
   more: { f() {
-    const own = Core.can('*'), L = [...(Core.can('advise') ? [['guide', 'Symptom guide', 'What to ask, when to refer, what may suit']] : []), ['sales', 'Sales and returns', own ? 'Receipts, refunds' : 'Your receipts'], ['customers', 'Customers', 'Credit accounts and payments'], ...(Core.can('suppliers') ? [['purchases', 'Purchases', 'Stock received and invoices'], ['suppliers', 'Suppliers', 'Balances and payments']] : []), ...(own ? [['expenses', 'Expenses', 'Rent, salaries, transport'], ['closeday', 'Close the day', 'Check cash and mobile money'], ['staff', 'Staff', 'PINs and roles'], ['settings', 'Settings', 'Receipt details, discount limit, import'], ['backup', 'Backup', 'Save or restore all records'], ['auditlog', 'Activity log', 'Who did what, and when']] : [])];
+    const own = Core.can('*'), L = [['orders', 'Online orders', 'Check, pack and deliver'], ...(Core.can('advise') ? [['guide', 'Symptom guide', 'What to ask, when to refer, what may suit']] : []), ['sales', 'Sales and returns', own ? 'Receipts, refunds' : 'Your receipts'], ['customers', 'Customers', 'Credit accounts and payments'], ...(Core.can('suppliers') ? [['purchases', 'Purchases', 'Stock received and invoices'], ['suppliers', 'Suppliers', 'Balances and payments']] : []), ...(own ? [['expenses', 'Expenses', 'Rent, salaries, transport'], ['closeday', 'Close the day', 'Check cash and mobile money'], ['staff', 'Staff', 'PINs and roles'], ['settings', 'Settings', 'Receipt details, discount limit, import'], ['backup', 'Backup', 'Save or restore all records'], ['auditlog', 'Activity log', 'Who did what, and when']] : [])];
     return { title: 'More', body: `<div class="list" style="border-top:0">${L.map(l => item('go', l[0], l[1], l[2], ic('next'))).join('')}</div><p class="muted small" style="margin:18px 0">Signed in as ${h(Core.user.name)}, ${ROLES[Core.user.role].name.toLowerCase()}</p>${btn('lock', 'Lock', { c: 'alt full', icon: 'lock' })}` };
   } },
   guide: { f(c) {
@@ -265,7 +295,7 @@ const Views = {
   sale: { f(c) {
     const s = Core.sale(c.p), kv = (a, b, k = '') => `<div class="kv ${k}"><span>${a}</span><span>${b}</span></div>`;
     return { title: `Receipt ${s.id}`, body: `<p class="muted">${niceDate(s.ts)} ${s.ts.slice(11, 16)}, served by ${h(s.staff)}</p><div class="list" style="margin-top:12px">${s.items.map(i => `<div><div class="g"><div class="b">${h(i.name)}</div><div>${i.count} ${h(i.unit)} at ${money(i.price)}${i.returned ? `. ${i.returned} returned` : ''}</div></div><div>${money(i.total)}</div></div>`).join('')}</div>
-      ${s.discount ? kv('Discount', money(-s.discount)) : ''}${kv('Total', money(s.total), 'big')}${s.cash ? kv('Cash', money(s.cash)) : ''}${s.momo ? kv('Mobile money' + (s.momo_ref ? ` (${h(s.momo_ref)})` : ''), money(s.momo)) : ''}${s.credit ? kv(`On credit, ${h(s.customer)}`, money(s.credit)) : ''}${s.refunded ? kv('Refunded', money(-s.refunded), 'red') : ''}${s.patient ? kv('Patient', h(s.patient)) + kv('Prescriber', h(s.prescriber)) : ''}
+      ${s.discount ? kv('Discount', money(-s.discount)) : ''}${kv('Total', money(s.total), 'big')}${s.cash ? kv('Cash', money(s.cash)) : ''}${s.momo ? kv('Mobile money' + (s.momo_ref ? ` (${h(s.momo_ref)})` : ''), money(s.momo)) : ''}${s.card ? kv('Card' + (s.card_ref ? ` (approval ${h(s.card_ref)})` : ''), money(s.card)) : ''}${s.credit ? kv(`On credit, ${h(s.customer)}`, money(s.credit)) : ''}${s.refunded ? kv('Refunded', money(-s.refunded), 'red') : ''}${s.patient ? kv('Patient', h(s.patient)) + kv('Prescriber', h(s.prescriber)) : ''}
       <div class="btns">${btn('rShare', 'Share PDF', { v: s.id })}${btn('rText', 'Send as text', { v: s.id, c: 'alt' })}${btn('rPrint', 'Print', { v: s.id, c: 'alt' })}</div>${Core.can('return') && s.items.some(i => i.returned < i.qty) ? btn('refund', 'Return items', { v: s.id, c: 'danger full' }) : ''}` };
   } },
   customers: { f() { const r = Core.customers(); return { title: 'Customers', tools: `<button class="ib" data-a="editCustomer" aria-label="Add customer">${ic('plus')}</button>`, body: r.length ? `<div class="list" style="border-top:0">${r.map(x => item('go', 'customer|' + x.id, h(x.name), h(x.phone), x.balance ? `<span class="b amber">Owes ${money(x.balance)}</span>` : '')).join('')}</div>` : empty('No customers yet', 'Add the people who buy on credit or want their purchases on record.', btn('editCustomer', 'Add customer')) }; } },
@@ -288,12 +318,15 @@ const Views = {
     return { title: 'Expenses', tools: `<button class="ib" data-a="addExpense" aria-label="Add expense">${ic('plus')}</button>`, body: chips('per', PCH, c.k) + (r.length ? `<div class="kv big" style="border:0;margin:0"><span>Total</span><span>${money(r.reduce((x, e) => x + e.amount, 0))}</span></div><div class="list">${r.map(e => item('expense', e.id, h(e.category), `${niceDate(e.ts)}, ${METHODS3.find(m => m[0] === e.method)[1].toLowerCase()}${e.note ? '. ' + h(e.note) : ''}`, money(e.amount))).join('')}</div>` : empty('No expenses in this period', '', btn('addExpense', 'Add expense'))) };
   } },
   closeday: { f() {
-    const c = Core.till(today(), 'cash'), m = Core.till(today(), 'momo'), R = (t, k, s = 1) => c[k] || m[k] ? [[t, s * c[k], s * m[k]]] : [], d = DB.one('SELECT * FROM closings WHERE day=?', today());
-    const rows = [['Sales', c.sales, m.sales], ...R('Debts paid', 'debts'), ...R('Refunds', 'refunds', -1), ...R('Expenses', 'expenses', -1), ...R('Suppliers', 'suppliers', -1)];
-    return { title: 'Close the day', body: `<table><tr><th>${niceDate(today())}</th><th class="n">Cash</th><th class="n">Mobile money</th></tr>${rows.map(r => `<tr><td>${r[0]}</td><td class="n">${cedis(r[1])}</td><td class="n">${cedis(r[2])}</td></tr>`).join('')}<tr class="s"><td>Change today</td><td class="n">${cedis(c.net)}</td><td class="n">${cedis(m.net)}</td></tr></table>${d ? `<div class="notice ${d.cash !== d.exp_cash || d.momo !== d.exp_momo ? 'bad' : ''}"><span>Closed at ${d.ts.slice(11, 16)}. Cash ${diff(d.cash - d.exp_cash)}, mobile money ${diff(d.momo - d.exp_momo)}.</span></div>` : ''}<div class="btns">${btn('closeDay', d ? 'Count again' : 'Count and close')}</div>` };
+    const c = Core.till(today(), 'cash'), m = Core.till(today(), 'momo'), x = Core.till(today(), 'card'), d = DB.one('SELECT * FROM closings WHERE day=?', today());
+    const cd = ['sales', 'debts', 'refunds'].some(k => x[k]), R = (t, k, s = 1) => c[k] || m[k] || x[k] ? [[t, s * c[k], s * m[k], s * x[k]]] : [];
+    const rows = [['Sales', c.sales, m.sales, x.sales], ...R('Debts paid', 'debts'), ...R('Refunds', 'refunds', -1), ...R('Expenses', 'expenses', -1), ...R('Suppliers', 'suppliers', -1), ['Change today', c.net, m.net, x.net]];
+    const row = (r, i) => `<tr class="${i === rows.length - 1 ? 's' : ''}"><td>${r[0]}</td>${r.slice(1, cd ? 4 : 3).map(v => `<td class="n">${cedis(v)}</td>`).join('')}</tr>`;
+    const off = d && (d.cash !== d.exp_cash || d.momo !== d.exp_momo || (d.card || 0) !== (d.exp_card || 0));
+    return { title: 'Close the day', body: `<table class="${cd ? 'tight' : ''}"><tr><th>${niceDate(today())}</th><th class="n">Cash</th><th class="n">${cd ? 'MoMo' : 'Mobile money'}</th>${cd ? '<th class="n">Card</th>' : ''}</tr>${rows.map(row).join('')}</table>${d ? `<div class="notice ${off ? 'bad' : ''}"><span>Closed at ${d.ts.slice(11, 16)}. Cash ${diff(d.cash - d.exp_cash)}, mobile money ${diff(d.momo - d.exp_momo)}${d.card || d.exp_card ? `, card ${diff(d.card - d.exp_card)}` : ''}.</span></div>` : ''}<div class="btns">${btn('closeDay', d ? 'Count again' : 'Count and close')}</div>` };
   } },
   staff: { f() { const r = DB.q('SELECT * FROM users ORDER BY active DESC, name'); return { title: 'Staff', tools: `<button class="ib" data-a="editUser" aria-label="Add staff">${ic('plus')}</button>`, body: `<div class="list" style="border-top:0">${r.map(u => item('editUser', u.id, h(u.name), ROLES[u.role].name, u.active ? '' : '<span class="tag">Off</span>')).join('')}</div><p class="muted small" style="margin-top:14px">Sales assistants can sell and record debt payments. Pharmacists can also manage stock, controlled medicines, suppliers and returns. Only owners see profit, expenses and staff.</p>` }; } },
-  settings: { f() { return { title: 'Settings', body: `<div class="list" style="border-top:0">${item('shop', '', 'Pharmacy details', h([Core.get('shop'), Core.get('phone')].filter(Boolean).join(', ')), ic('next'))}${item('discount', '', 'Staff discount limit', `${Core.get('max_discount', '0')}% of a sale`, ic('next'))}${item('import', '', 'Set prices in Excel', 'Export the drug list, fill it in, import it', ic('next'))}${item('recovery', '', 'New recovery code', 'Resets a forgotten owner PIN', ic('next'))}${item('about', '', 'About the drug list', 'Sources and limits', ic('next'))}</div><p class="muted small" style="margin-top:18px">PharmaCare Manager 1.2.0. Works without internet. This app supports a licensed pharmacist's judgement and does not replace it.</p>` }; } },
+  settings: { f() { return { title: 'Settings', body: `<div class="list" style="border-top:0">${item('shop', '', 'Pharmacy details', h([Core.get('shop'), Core.get('phone')].filter(Boolean).join(', ')), ic('next'))}${item('discount', '', 'Staff discount limit', `${Core.get('max_discount', '0')}% of a sale`, ic('next'))}${item('printer', '', 'Receipt printer', `${Core.get('paper', '80')} mm paper${Core.get('autoprint') === '1' ? ', prints after each sale' : ''}`, ic('next'))}${item('onlineSettings', '', 'Online selling', Core.pageLive() ? 'Order page ready to publish' : 'Registration, WhatsApp, pharmacist', ic('next'))}${item('import', '', 'Set prices in Excel', 'Export the drug list, fill it in, import it', ic('next'))}${item('recovery', '', 'New recovery code', 'Resets a forgotten owner PIN', ic('next'))}${item('about', '', 'About the drug list', 'Sources and limits', ic('next'))}</div><p class="muted small" style="margin-top:18px">PharmaCare Manager 1.4.0. Works without internet. This app supports a licensed pharmacist's judgement and does not replace it.</p>` }; } },
   backup: { f() { const a = JSON.parse(NB.backupList()), lb = Core.get('last_backup'); return { title: 'Backup', body: `<p>All records are stored ${window.WEB ? 'only in this browser, and clearing its data erases them' : 'on this phone'}. Save a copy to Google Drive, a computer or a memory card at least once a week.</p><div class="kv" style="margin-top:12px"><span>Last saved copy</span><b>${lb ? niceDate(lb) : 'Never'}</b></div><div class="btns">${btn('backupSave', 'Save a backup')}${btn('backupShare', 'Send to another app', { c: 'alt' })}</div><p class="muted small">The file holds customer and sales records. Keep it private.</p><h2>Restore</h2><p class="muted">Replaces everything in the app with the records in the backup.</p><div class="btns">${btn('restoreFile', 'Choose a backup file', { c: 'alt' })}</div>${a.length ? `<h2>Daily copies on this ${window.WEB ? 'device' : 'phone'}</h2><div class="list">${a.map(n => item('restoreAuto', n, niceDate(n.slice(5, 15)), 'Made at the first sign-in of the day', 'Restore')).join('')}</div>` : ''}` }; } },
   auditlog: { f(c) { c.n = c.n || 150; const r = DB.q('SELECT a.*, u.name FROM audit a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT ?', c.n); return { title: 'Activity log', body: `<div class="list" style="border-top:0">${r.map(a => `<div><div class="g"><div class="b">${h(a.action)}</div>${a.detail ? `<div>${h(a.detail)}</div>` : ''}<div class="small muted">${niceDate(a.ts)} ${a.ts.slice(11, 16)}, ${h(a.name || 'Not signed in')}</div></div></div>`).join('')}</div>${r.length === c.n ? btn('moreLog', 'Show older', { c: 'alt full' }) : ''}` }; } },
   reports: { f() { return { title: 'Reports', body: `<div class="list" style="border-top:0">${Object.entries(Core.reports).filter(([, r]) => !r.owner || Core.can('*')).map(([k, r]) => item('go', 'report|' + k, r.name, '', ic('next'))).join('')}</div>` }; } },
@@ -336,32 +369,57 @@ const A = {
 
   // selling
   sellSearch() { App.tab('sell'); $('[data-i=sellq]').focus(); }, homeScan() { App.tab('sell'); return A.scanSell(); },
-  addCart(v) { const p = Core.product(+v); if (App.add(p, 'unit')) { App.cur.q = ''; App.render(); } },
+  addCart(v) { const p = Core.product(+v); if (App.add(p, 'unit')) { const searched = !!App.cur.q; App.cur.q = ''; App.render(!searched); } },
+  hold() { A.fix(); if (!App.cart.length) return; Core.hold(App.cart); App.cart = []; App.saveCart(); App.render(); App.toast('Sale put on hold'); },
+  held() {
+    const name = x => { const p = Core.product(x.lines[0].product_id); return `${p ? Core.label(p) : 'Removed product'}${x.lines.length > 1 ? ` and ${x.lines.length - 1} more` : ''}`; };
+    App.open({ title: 'Sales on hold', body: () => Core.held().length ? `<div class="list">${Core.held().reverse().map(x => `<div class="wrap"><div class="g" style="flex-basis:100%"><div class="b">${h(name(x))}</div><div>Held ${x.ts.slice(0, 10) === today() ? '' : niceDate(x.ts) + ', '}${x.ts.slice(11, 16)} by ${h(x.by)}</div></div>${btn('resume', 'Resume', { v: x.id })}${btn('dropHeld', 'Delete', { v: x.id, c: 'danger' })}</div>`).join('')}</div>` : empty('Nothing on hold', '') });
+  },
+  resume(v) { A.fix(); if (App.cart.length) Core.hold(App.cart); App.cart = Core.unhold(+v); App.saveCart(); App.closeAll(); App.tab('sell'); },
+  dropHeld: v => App.confirm('Delete this held sale?', 'Nothing has been sold, so stock does not change.', 'Delete', () => { Core.unhold(+v, true); const s = App.sheets[App.sheets.length - 2]; if (s) App.paint(s); App.refresh(); }, true),
   clearCart: () => App.confirm('Empty the basket?', 'All items will be taken off this sale.', 'Empty basket', () => { App.cart = []; App.saveCart(); }, true),
   fix() { const { L } = App.cartInfo(); App.cart = L.map(({ product_id, mode, count }) => ({ product_id, mode, count })); },
   setCount(i, n, mode) { A.fix(); const l = App.cart[i], old = { ...l }; if (!l) return; if (mode) l.mode = mode; l.count = n; if (n < 1) App.cart.splice(i, 1); else { const p = Core.product(l.product_id), need = App.cart.filter(x => x.product_id === p.id).reduce((a, x) => a + x.count * (x.mode === 'pack' ? p.pack_size : 1), 0); if (need > p.sellable) { Object.assign(l, old); App.toast(`Only ${units(p.sellable, p.unit)} in stock`); } else if (mode) { const d = App.cart.findIndex((x, k) => k !== i && x.product_id === l.product_id && x.mode === mode); if (d >= 0) { App.cart[d].count += l.count; App.cart.splice(i, 1); } } } App.saveCart(); App.refresh(); },
   inc: v => A.setCount(+v, App.cartInfo().L[v].count + 1), dec: v => A.setCount(+v, App.cartInfo().L[v].count - 1), mode: v => { const [i, m] = v.split('|'); if (App.cartInfo().L[i].mode !== m) A.setCount(+i, 1, m); },
-  scanSell: () => App.scan(code => { const p = Core.byBarcode(code); if (!p) return App.toast('This barcode is not in your products'); if (App.add(p, p.pack_size > 1 && p.pack_price && p.sellable >= p.pack_size ? 'pack' : 'unit')) { App.toast(`Added ${Core.label(p)}`); if (App.cur.v === 'sell') App.render(); } }, true),
-  checkout() {
-    A.fix(); const { L, total } = App.cartInfo(); if (!L.length) return App.refresh();
-    const rx = L.some(l => l.p.class === 'POM' || l.p.class === 'CD'), cs = Core.customers();
-    const fs = [['cash', 'Cash received', 'money', { half: 1 }], ['momo', 'Mobile money', 'money', { half: 1 }], ['q', '<div class="chips"><button class="chip" data-a="exact" data-v="cash">Exact cash</button><button class="chip" data-a="exact" data-v="momo">All mobile money</button></div>', 'html'], ['s', '<div id="due"></div>', 'html'],
+  scanSell: () => App.scan(code => { const p = Core.byBarcode(code); if (!p) return App.toast('This barcode is not in your products'); if (App.add(p, App.scanMode(p))) { App.toast(`Added ${Core.label(p)}`); if (App.cur.v === 'sell') App.render(); } }, true),
+  checkout(v) { // the basket, or online order v
+    A.fix(); const order = v ? Core.order(+v) : null, { L, total } = order ? { L: order.items, total: order.total } : App.cartInfo(); if (!L.length) return App.refresh();
+    const rx = !order && L.some(l => l.p.class === 'POM' || l.p.class === 'CD'), cs = Core.customers();
+    const fs = [['s', '<div id="due"></div>', 'html'], ['cash', 'Cash received', 'money'], ['q', '<div class="chips" id="quick"></div>', 'html'], ['momo', 'Mobile money', 'money', { half: 1 }], ['card', 'Card', 'money', { half: 1 }],
       ...(rx ? [['h', '<h2>Prescription</h2>', 'html'], ['patient', 'Patient name'], ['prescriber', 'Prescriber', 'text', { hint: 'Needed for prescription and controlled medicines' }]] : []),
-      ['h2', '<h2>Optional</h2>', 'html'], ['customer_id', 'Customer', 'select', { opts: [['', 'Walk-in'], ...cs.map(c => [c.id, c.name + (c.balance ? `, owes ${money(c.balance)}` : '')])] }], ['discount', 'Discount', 'money', { half: 1 }], ['momo_ref', 'Mobile money reference', 'text', { half: 1 }]];
+      ['h2', '<h2>Optional</h2>', 'html'], ['customer_id', 'Customer', 'select', { opts: [['', 'Walk-in'], ...cs.map(c => [c.id, c.name + (c.balance ? `, owes ${money(c.balance)}` : '')])] }], ['discount', 'Discount', 'money'], ['momo_ref', 'Mobile money reference', 'text', { half: 1 }], ['card_ref', 'Card approval code', 'text', { half: 1, hint: 'From the slip, never the card number' }]];
     const s = App.form('Take payment', fs, o => {
-      const id = Core.sell({ lines: App.cart, discount: o.discount || 0, cash: o.cash || 0, momo: o.momo || 0, customer_id: +o.customer_id || null, patient: o.patient || '', prescriber: o.prescriber || '', momo_ref: o.momo_ref });
-      App.cart = []; App.saveCart(); const sale = Core.sale(id); App.stack = [{ v: 'home' }, { v: 'sell' }];
-      setTimeout(() => App.open({ title: 'Sale complete', body: () => `<div class="empty" style="color:var(--ink)">${sale.change ? `Give change<div style="font-size:44px;font-weight:600">${money(sale.change)}</div>` : `<div style="font-size:44px;font-weight:600">${money(sale.total)}</div>`}<span class="muted">Receipt ${id}${sale.credit ? `, ${money(sale.credit)} on credit` : ''}</span></div><div class="btns">${btn('rShare', 'Share PDF', { v: id, c: 'alt' })}${btn('rText', 'Send as text', { v: id, c: 'alt' })}${btn('rPrint', 'Print', { v: id, c: 'alt' })}</div>`, foot: () => btn('close', 'Next sale', { c: 'full' }) }), 0);
-    }, { ok: 'Complete sale' });
-    s.total = total; s.due = () => { const g = n => toP($(`[name=${n}]`, s.el).value), t = total - g('discount'), paid = g('cash') + g('momo'), d = paid - t; $('#due', s.el).innerHTML = `<div class="kv big" style="border:0;margin:0;padding-top:0"><span>To pay</span><span>${money(t)}</span></div>${paid || d >= 0 ? `<div class="kv b ${d < 0 ? 'amber' : 'green'}"><span>${d < 0 ? 'Still unpaid (credit)' : 'Change'}</span><span>${money(Math.abs(d))}</span></div>` : ''}`; };
+      const id = Core.sell({ lines: order ? order.items : App.cart, order_id: order?.id, discount: o.discount || 0, cash: o.cash || 0, momo: o.momo || 0, card: o.card || 0, customer_id: +o.customer_id || null, patient: o.patient || '', prescriber: o.prescriber || '', momo_ref: o.momo_ref, card_ref: o.card ? o.card_ref : '' });
+      if (!order) { App.cart = []; App.saveCart(); }
+      const sale = Core.sale(id); App.stack = order ? [{ v: 'home' }, { v: 'orders' }, { v: 'order', p: order.id }] : [{ v: 'home' }, { v: 'sell' }];
+      setTimeout(() => {
+        App.open({ done: true, title: 'Sale complete', body: () => `<div class="empty" style="color:var(--ink)">${sale.change ? `Give change<div style="font-size:44px;font-weight:600">${money(sale.change)}</div>` : `<div style="font-size:44px;font-weight:600">${money(sale.total)}</div>`}<span class="muted">Receipt ${id}${sale.credit ? `, ${money(sale.credit)} on credit` : ''}</span></div><div class="btns">${btn('rShare', 'Share PDF', { v: id, c: 'alt' })}${btn('rText', 'Send as text', { v: id, c: 'alt' })}${btn('rPrint', 'Print', { v: id, c: 'alt' })}</div>`, foot: () => btn('close', order ? 'Back to the order' : 'Next sale', { c: 'full' }) });
+        document.activeElement?.blur();
+        if (Core.get('autoprint') === '1') App.print(sale).catch(e => App.toast(e.message));
+      }, 0);
+    }, { ok: 'Complete sale', pre: order ? `<p class="muted" style="margin-bottom:12px">Online order ${order.id}, ${h(order.name)}</p>` : '' });
+    s.pay = true; s.total = total;
+    const g = n => toP($(`[name=${n}]`, s.el).value);
+    s.due = () => {
+      const t = total - g('discount'), paid = g('cash') + g('momo') + g('card'), d = paid - t, rest = t - g('momo') - g('card');
+      $('#due', s.el).innerHTML = `<div class="kv big" style="border:0;margin:0;padding-top:0"><span>To pay</span><span>${money(t)}</span></div>${paid || d >= 0 ? `<div class="kv b ${d < 0 ? 'amber' : 'green'}"><span>${d < 0 ? 'Still unpaid (credit)' : 'Change'}</span><span>${money(Math.abs(d))}</span></div>` : ''}`;
+      const chip = (v, t) => `<button class="chip" data-a="exact" data-v="${v}">${t}</button>`;
+      $('#quick', s.el).innerHTML = chip('cash', 'Exact cash') + Core.tenders(rest).map(v => chip(v, money(v).replace('.00', ''))).join('') + chip('momo', 'All mobile money') + chip('card', 'All card');
+    };
     s.el.addEventListener('input', s.due); s.due();
+    if (mouse()) $('[name=cash]', s.el).focus();
   },
-  exact(v) { const s = App.sheet, g = n => $(`[name=${n}]`, s.el), t = s.total - toP(g('discount').value); g('cash').value = v === 'cash' ? (t / 100).toFixed(2) : ''; g('momo').value = v === 'momo' ? (t / 100).toFixed(2) : ''; s.due(); },
-  async rShare(v) { chk(NB.shareFile(`Receipt ${v}.pdf`, await Files.receipt(Core.sale(+v)))); }, rText: v => NB.shareText(Files.receiptText(Core.sale(+v))), async rPrint(v) { NB.printPdf(`Receipt ${v}`, await Files.receipt(Core.sale(+v))); },
+  exact(v) {
+    const s = App.sheet, g = n => $(`[name=${n}]`, s.el), t = s.total - toP(g('discount').value), put = (n, p) => { g(n).value = p > 0 ? (p / 100).toFixed(2) : ''; };
+    if (v === 'momo' || v === 'card') { put('cash', 0); put('momo', 0); put('card', 0); put(v, t); }
+    else put('cash', v === 'cash' ? t - toP(g('momo').value) - toP(g('card').value) : +v);
+    s.due();
+  },
+  async rShare(v) { chk(NB.shareFile(`Receipt ${v}.pdf`, await Files.receipt(Core.sale(+v)))); }, rText: v => NB.shareText(Files.receiptText(Core.sale(+v))), rPrint: v => App.print(Core.sale(+v)),
   sale: v => App.go('sale', +v),
   refund(v) {
     const s = Core.sale(+v), it = s.items.filter(i => i.returned < i.qty);
-    App.form('Return items', [...it.flatMap(i => [['q' + i.id, `${i.name}: how many ${DB.val('SELECT unit FROM products WHERE id=?', i.product_id).toLowerCase()}s?`, 'int', { hint: `Up to ${i.qty - i.returned}` }], ['r' + i.id, 'Sealed and safe to sell again', 'check']]), ['method', 'Refund by', 'select', { opts: [...METHODS, ...(s.customer_id ? [['credit', 'Take off what the customer owes']] : [])] }], ['reason', 'Reason']], o => {
+    App.form('Return items', [...it.flatMap(i => [['q' + i.id, `${i.name}: how many ${DB.val('SELECT unit FROM products WHERE id=?', i.product_id).toLowerCase()}s?`, 'int', { hint: `Up to ${i.qty - i.returned}` }], ['r' + i.id, 'Sealed and safe to sell again', 'check']]), ['method', 'Refund by', 'select', { v: s.card ? 'card' : 'cash', opts: [...(s.card ? METHODS_IN : METHODS), ...(s.customer_id ? [['credit', 'Take off what the customer owes']] : [])] }], ['reason', 'Reason']], o => {
       if (!o.reason) fail('Enter the reason.');
       return `Refund ${money(Core.refund(s.id, it.map(i => ({ sale_item_id: i.id, qty: o['q' + i.id] || 0, restock: o['r' + i.id] })), o.method, o.reason))}`;
     }, { ok: 'Refund' });
@@ -406,6 +464,7 @@ const A = {
     const used = c => DB.q(`SELECT DISTINCT ${c} x FROM products WHERE ${c}<>''`).map(r => r.x), mix = (a, c) => [...new Set([...a, ...used(c)])];
     const fs = [...(v ? [] : [['s', `<div class="find"><input type="search" data-i="drugq" placeholder="Search ${Drugs.all.length.toLocaleString('en-GB')} drugs and supplies" aria-label="Search the drug list" autocomplete="off"><div id="drugres"></div><p class="muted small" style="margin:6px 0 16px">Pick one to fill in the form, or type the details below.</p></div>`, 'html']]),
       ['name', 'Product name', 'text', { v: p.name, hint: 'Change it to the brand name if you ask for it that way' }], ['strength', 'Strength', 'text', { v: p.strength, half: 1, ph: '500mg' }], ['form', 'Form', 'combo', { v: p.form, half: 1, opts: mix(Drugs.forms, 'form') }], ['generic', 'Generic name', 'text', { v: p.generic }], ['category', 'Category', 'combo', { v: p.category, opts: mix(Drugs.cats, 'category') }], ['class', 'Sale class', 'select', { v: p.class, opts: Object.entries(CLASSES), hint: 'For listed drugs this is a suggestion. Confirm it with the pharmacist.' }], ['barcode', 'Barcode', 'text', { v: p.barcode }], ['bs', `<div style="margin:-4px 0 14px">${btn('scanField', 'Scan barcode', { c: 'alt', icon: 'scan' })}</div>`, 'html'],
+      ['maker', 'Manufacturer', 'text', { v: p.maker, hint: 'Optional. Kept on the online orders record' }],
       ['h', '<h2>How you sell it</h2>', 'html'], ['unit', 'Smallest unit', 'combo', { v: p.unit, half: 1, opts: mix(A.UNITS, 'unit') }], ['price', 'Price per unit', 'money', { v: p.price ?? '', half: 1 }], ['pack', 'Pack name', 'combo', { v: p.pack, half: 1, opts: mix(A.PACKS, 'pack') }], ['pack_size', 'Units per pack', 'int', { v: p.pack_size, half: 1, hint: '1 if sold singly' }], ['pack_price', 'Price per pack', 'money', { v: p.pack_price ?? '', half: 1, hint: 'Blank: unit price × size' }], ['min_stock', 'Reorder at (units)', 'int', { v: p.min_stock, half: 1 }],
       ...(v ? [['active', 'Available for sale', 'check', { v: p.active }]] : par ? [] : [['h2', '<h2>Stock you have now (optional)</h2>', 'html'], ['o_mode', 'Counted in', 'select', { half: 1, opts: [['pack', 'Packs'], ['unit', 'Single units']] }], ['o_count', 'Quantity', 'int', { half: 1 }], ['o_cost', 'Total you paid for it', 'money'], ['o_expiry', 'Expiry month', 'month', { half: 1 }], ['o_batch', 'Batch number', 'text', { half: 1 }]])];
     const s = App.form(v ? 'Edit product' : d ? Core.label(d) : 'Add product', fs, o => {
@@ -458,7 +517,7 @@ const A = {
 
   // people
   editCustomer(v) { const c = v ? Core.customer(+v) : {}; App.form(v ? 'Edit customer' : 'Add customer', [['name', 'Name', 'text', { v: c.name }], ['phone', 'Phone', 'tel', { v: c.phone }], ...(Core.can('*') ? [['credit_limit', 'Credit limit', 'money', { v: c.credit_limit || '', hint: 'The most this customer may owe. Blank means no credit.' }]] : []), ['note', 'Note', 'area', { v: c.note }]], o => { if ('credit_limit' in o) o.credit_limit = o.credit_limit || 0; Core.saveCustomer(+v || 0, o); return 'Customer saved'; }); },
-  payCustomer(v) { const c = Core.customer(+v); App.form('Debt payment', [['amount', 'Amount', 'money', { v: c.balance }], ['method', 'Paid by', 'select', { opts: METHODS }]], o => { Core.payCustomer(c.id, o.amount, o.method); return 'Payment recorded'; }, { ok: 'Record payment' }); },
+  payCustomer(v) { const c = Core.customer(+v); App.form('Debt payment', [['amount', 'Amount', 'money', { v: c.balance }], ['method', 'Paid by', 'select', { opts: METHODS_IN }]], o => { Core.payCustomer(c.id, o.amount, o.method); return 'Payment recorded'; }, { ok: 'Record payment' }); },
   editSupplier(v, next) { const c = v ? Core.supplier(+v) : {}; App.form(v ? 'Edit supplier' : 'Add supplier', [['name', 'Name', 'text', { v: c.name }], ['phone', 'Phone', 'tel', { v: c.phone }], ['note', 'Note', 'area', { v: c.note }]], o => { Core.saveSupplier(+v || 0, o); if (typeof next === 'function') setTimeout(next, 0); return 'Supplier saved'; }); },
   paySupplier(v) { const c = Core.supplier(+v); App.form('Pay supplier', [['amount', 'Amount', 'money', { v: c.balance }], ['method', 'Paid by', 'select', { opts: METHODS3 }]], o => { Core.paySupplier(c.id, o.amount, o.method); return 'Payment recorded'; }, { ok: 'Record payment' }); },
   editUser(v) { const u = v ? DB.one('SELECT * FROM users WHERE id=?', +v) : { role: 'cashier', active: 1 }; App.form(v ? 'Edit staff' : 'Add staff', [['name', 'Name', 'text', { v: u.name }], ['role', 'Role', 'select', { v: u.role, opts: Object.entries(ROLES).map(([k, r]) => [k, r.name]) }], ['pin', v ? 'New PIN' : 'PIN', 'pin', { hint: v ? 'Leave blank to keep the current PIN' : '4 to 6 digits' }], ['active', 'Can sign in', 'check', { v: u.active }]], async o => { await Core.saveUser(+v || 0, o); return 'Staff saved'; }); },
@@ -466,7 +525,13 @@ const A = {
   // money
   addExpense: () => App.form('Add expense', [['category', 'What for', 'select', { opts: EXP.map(x => [x, x]) }], ['amount', 'Amount', 'money'], ['method', 'Paid by', 'select', { opts: METHODS3 }], ['day', 'Date', 'date', { v: today() }], ['note', 'Note']], o => { Core.expense(o); return 'Expense saved'; }),
   expense(v) { const e = DB.one('SELECT * FROM expenses WHERE id=?', +v); App.confirm('Remove this expense?', `${h(e.category)}, ${money(e.amount)}, ${niceDate(e.ts)}. The removal stays in the activity log.`, 'Remove expense', () => { Core.removeExpense(e.id); return 'Expense removed'; }, true); },
-  closeDay: () => App.form('Count the money', [['opening', 'Cash in the drawer this morning', 'money'], ['cash', 'Cash in the drawer now', 'money'], ['momo', 'Mobile money received today', 'money', { hint: 'From the wallet statement, after refunds and payments' }], ['note', 'Note']], o => { if (o.cash === null || o.momo === null) fail('Enter both counts, 0 if none.'); const d = Core.closeDay({ ...o, opening: o.opening || 0 }); return `Cash ${diff(d.cash)}, mobile money ${diff(d.momo)}`; }, { ok: 'Close the day' }),
+  closeDay() {
+    const x = Core.till(today(), 'card'), cd = ['sales', 'debts', 'refunds'].some(k => x[k]);
+    App.form('Count the money', [['opening', 'Cash in the drawer this morning', 'money'], ['cash', 'Cash in the drawer now', 'money'], ['momo', 'Mobile money received today', 'money', { hint: 'From the wallet statement, after refunds and payments' }], ...(cd ? [['card', 'Card total for today', 'money', { hint: "From the card machine's end-of-day slip, after refunds" }]] : []), ['note', 'Note']], o => {
+      if (o.cash === null || o.momo === null || (cd && o.card === null)) fail('Enter every count, 0 if none.');
+      const d = Core.closeDay({ ...o, opening: o.opening || 0, card: o.card || 0 }); return `Cash ${diff(d.cash)}, mobile money ${diff(d.momo)}${d.card === undefined ? '' : `, card ${diff(d.card)}`}`;
+    }, { ok: 'Close the day' });
+  },
 
   // reports
   per(v) { const c = App.cur; if (v !== 'custom') { c.k = v; return App.render(); } const [a, b] = period(c); App.form('Choose dates', [['a', 'From', 'date', { v: a }], ['b', 'To', 'date', { v: b }]], o => { if (!o.a || !o.b || o.a > o.b) fail('The first date must come before the second.'); Object.assign(c, o, { k: 'custom' }); }, { ok: 'Show' }); },
@@ -474,11 +539,17 @@ const A = {
   repOrder: () => NB.shareText(`Order from ${Core.get('shop')}, ${niceDate(today())}\n\n${App.cur.r.rows.map(r => `${r[0]}: ${r[3]} ${r[4]}`).join('\n')}\n\n${Core.get('phone')}`),
 
   // settings
+  printer: () => App.form('Receipt printer', [['paper', 'Paper width', 'select', { v: Core.get('paper', '80'), opts: [['80', '80 mm'], ['58', '58 mm']] }], ['auto', 'Print a receipt after each sale', 'check', { v: Core.get('autoprint') === '1' }]], o => { DB.tx(() => { Core.set('paper', o.paper); Core.set('autoprint', o.auto ? '1' : '0'); }); return 'Printer settings saved'; }, { extra: `<div class="btns">${btn('testPrint', 'Print a test receipt', { c: 'alt' })}</div><p class="muted small">Set the printer up on this ${window.WEB && mouse() ? 'computer first, then choose it in the print window' : 'device first: Android needs the print service app from the printer maker'}.</p>` }),
+  testPrint() {
+    const paper = $('[name=paper]', App.sheet.el).value, keep = Core.get('paper', '80'); Core.set('paper', paper);
+    const t = { id: 'TEST', ts: now(), staff: Core.user.name, items: [{ name: 'Test print, nothing sold', count: 1, unit: 'Item', price: 100, total: 100 }], subtotal: 100, discount: 0, total: 100, tendered: 100, momo: 0, card: 0, change: 0, credit: 0, refunded: 0 };
+    return App.print(t).finally(() => Core.set('paper', keep));
+  },
   shop: () => App.form('Pharmacy details', [['shop', 'Pharmacy name', 'text', { v: Core.get('shop') }], ['phone', 'Phone', 'tel', { v: Core.get('phone') }], ['address', 'Location', 'text', { v: Core.get('address') }], ['footer', 'Message at the end of receipts', 'text', { v: Core.get('footer') }]], o => { if (!o.shop) fail('Enter the pharmacy name.'); DB.tx(() => { Object.entries(o).forEach(([k, v]) => Core.set(k, v)); Core.log('Pharmacy details changed'); }); return 'Details saved'; }),
   discount: () => App.form('Staff discount limit', [['p', 'Percent of a sale', 'int', { v: Core.get('max_discount', '0'), hint: 'The most that pharmacists and assistants can give. Owners have no limit.' }]], o => { if (o.p === null || o.p > 100) fail('Enter 0 to 100.'); Core.set('max_discount', o.p); Core.log('Discount limit', o.p + '%'); return 'Limit saved'; }),
   import: () => App.open({ title: 'Import products', body: () => `<p>1. Get the Ghana drug list and open it in Excel or Google Sheets.</p><p style="margin-top:8px">2. Fill in the price for what you sell. Rows without a price are skipped. Quantity, cost, batch and expiry add the stock you have now.</p><p style="margin-top:8px">3. Save it as CSV, then choose the file here.</p><div class="btns">${btn('drugCsv', 'Get the Ghana list', { c: 'alt' })}${btn('importFile', 'Choose CSV file')}${btn('template', 'Get an empty template', { c: 'alt' })}</div><p class="muted small">Class is one of ${Object.entries(CLASSES).map(([k, v]) => `${k} (${v.toLowerCase()})`).join(', ')}.</p>` }),
   drugCsv: () => chk(NB.shareFile('PharmaCare Ghana drug list.csv', b64text(Drugs.csv()))),
-  about: () => App.open({ title: 'About', body: () => `<p>PharmaCare Manager 1.2.0</p><p style="margin-top:12px">The drug list has ${Drugs.all.length.toLocaleString('en-GB')} items and is dated 22 December 2026. It is not the Ghana FDA register. Sale classes are suggestions: confirm them with the FDA or the Pharmacy Council.</p><p style="margin-top:12px">Sources: starter list; Ghana Essential Medicines List 2010, Ministry of Health; NHIS Medicines List as published by KQMUC Teaching Hospital; Indian Medicine Dataset, © 2024 JuniorAlive, used under the MIT License.</p>` }),
+  about: () => App.open({ title: 'About', body: () => `<p>PharmaCare Manager 1.4.0</p><p style="margin-top:12px">The drug list has ${Drugs.all.length.toLocaleString('en-GB')} items and is dated 22 December 2026. It is not the Ghana FDA register. Sale classes are suggestions: confirm them with the FDA or the Pharmacy Council.</p><p style="margin-top:12px">Sources: starter list; Ghana Essential Medicines List 2010, Ministry of Health; NHIS Medicines List as published by KQMUC Teaching Hospital; Indian Medicine Dataset, © 2024 JuniorAlive, used under the MIT License.</p>` }),
   template: () => chk(NB.shareFile('PharmaCare products template.csv', b64text(Files.TEMPLATE))),
   importFile: () => pick(t => { const n = Core.importProducts(Files.csv(t)); App.closeAll(); App.toast(`${n.added} added${n.blank ? `, ${n.blank} without a price skipped` : ''}${n.have ? `, ${n.have} already in stock` : ''}`); App.refresh(); }),
   backupSave() { App.saving = () => { Core.set('last_backup', today()); Core.log('Backup saved'); App.refresh(); }; NB.saveFile(`PharmaCare backup ${today()}.json`, b64text(Core.dump())); },
@@ -529,10 +600,36 @@ document.addEventListener('change', e => {
   if (k === 'gpick') { App.sheet.pick[e.target.value] = e.target.checked; return; }
   if (k === 'combo') { const x = $(`[name="${e.target.name}__o"]`, App.sheet.el); x.hidden = e.target.value !== '__other'; if (!x.hidden) x.focus(); return; }
   if (k === 'scat' || k === 'slist') { if (k === 'scat') c.cat = e.target.value; else c.list = e.target.value; c.n = 0; return App.render(); } if (e.target.dataset.i === 'count') { const n = parseInt(e.target.value, 10); if (n >= 0) A.setCount(+e.target.dataset.v, n); else App.refresh(); } });
+Object.assign(Views, OnlineViews); Object.assign(A, OnlineActs);
+let burst = '', burstAt = 0, before = ''; // a USB or Bluetooth scanner types very fast and finishes with Enter
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return; e.target.blur();
-  if (e.target.dataset.i === 'sellq') { const p = Core.byBarcode(e.target.value.trim()); if (p) A.addCart(p.id); } // Bluetooth scanners type the code then Enter
+  if (App.locked) return;
+  const field = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName), at = Date.now(), fast = at - burstAt < 60, sheet = App.sheet;
+  if (e.key.length === 1) { if (!fast) before = field ? e.target.value : ''; burst = fast ? burst + e.key : e.key; burstAt = at; }
+  const undo = () => { e.target.value = before; sheet?.due?.(); }; // take a scan back out of an amount or quantity box
+  const scan = e.key === 'Enter' && fast && burst.length >= 6 ? burst : '';
+  if (e.key === 'Enter') burst = '';
+  if (e.key === 'Escape' && sheet) { e.preventDefault(); return App.close(); }
+  if (/^F(2|4|8|9)$/.test(e.key)) {
+    e.preventDefault();
+    if (sheet) { if (e.key === 'F9' && sheet.pay) $('[data-a=submit]', sheet.el).click(); return; }
+    if (!Core.can('sell')) return;
+    if (e.key === 'F2') { if (App.cur.v !== 'sell') App.tab('sell'); return $('[data-i=sellq]').focus(); }
+    if (App.cur.v !== 'sell') return;
+    try { if (e.key === 'F4') A.hold(); else if (e.key === 'F8') A.held(); else A.checkout(); } catch (x) { App.error(x.message); }
+    return;
+  }
+  if (scan && sheet) { e.preventDefault(); if (sheet.pay && field) undo(); if (sheet.done) { App.close(); App.scanned(scan); } return; } // never let a scan press a button
+  if (scan && (!field || e.target.dataset.i === 'count')) { e.preventDefault(); if (field) undo(); return App.scanned(scan); }
+  if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+  if (sheet?.pay && mouse()) { e.preventDefault(); return $('[data-a=submit]', sheet.el).click(); } // on a computer Enter completes the sale
+  if (e.target.dataset.i !== 'sellq') return e.target.blur();
+  const q = e.target.value.trim(); if (!q) return;
+  const code = Core.byBarcode(q) ? q : /^\d{6,}$/.test(scan) ? scan : ''; // a scan may land after half-typed text
+  if (code) { e.target.value = ''; App.cur.q = ''; App.scanned(code); if (!Core.byBarcode(code)) App.render(true); return; }
+  if (WIDE.matches && mouse()) { const p = Core.search(q).find(x => x.sellable > 0); if (p) A.addCart(p.id); } else e.target.blur();
 });
+WIDE.addEventListener('change', () => { if (!App.locked) App.render(true); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) App.away = Date.now(); else if (!App.locked && App.away && Date.now() - App.away > 300000) App.lock(); });
 window.App = App;
 App.start();

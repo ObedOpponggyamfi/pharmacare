@@ -3,7 +3,7 @@
    with SQLite (sql.js) kept in IndexedDB. Records never leave this browser. */
 window.WEB = true;
 (async () => {
-  const SCRIPTS = ['drugs.js', 'core.js', 'guide.js', 'files.js', 'app.js'];
+  const SCRIPTS = ['drugs.js', 'core.js', 'guide.js', 'files.js', 'online.js', 'app.js'];
   const stop = (title, text) => { document.getElementById('app').innerHTML = `<div class="wizard"><h1>${title}</h1><p>${text}</p></div>`; };
   if (!window.isSecureContext || !window.indexedDB || !window.WebAssembly || !navigator.locks)
     return stop('This browser cannot run PharmaCare', 'Open it over https in an up-to-date Chrome, Edge, Firefox or Safari.');
@@ -55,7 +55,7 @@ window.WEB = true;
 
   // ---- files ----
   const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  const MIME = { pdf: 'application/pdf', csv: 'text/csv', json: 'application/json', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  const MIME = { pdf: 'application/pdf', csv: 'text/csv', json: 'application/json', html: 'text/html', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
   const file = (name, b64) => new File([bytes(b64)], name, { type: MIME[name.split('.').pop()] || 'application/octet-stream' });
   const download = f => {
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name;

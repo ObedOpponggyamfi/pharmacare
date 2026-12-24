@@ -21,9 +21,10 @@ const Files = {
     const d = await Files.doc({ orientation: r.cols.length > 6 ? 'landscape' : 'portrait', compress: true }), W = d.internal.pageSize.getWidth();
     d.setFont("Body", 'bold').setFontSize(16).setTextColor(15, 33, 71).text(Core.get('shop'), 14, 18);
     d.setFontSize(13).text(title, 14, 26); d.setFont("Body", 'normal').setFontSize(10).setTextColor(90).text(`${sub ? sub + '. ' : ''}${r.cols.some(c => c[1] === 'm') ? 'Amounts in GH₵. ' : ''}Printed ${niceDate(today())}.`, 14, 32);
+    if (r.head) d.text(r.head, 14, 37);
     const t = sums(r), num = i => 'mip'.includes(r.cols[i][1]);
     d.autoTable({
-      startY: 37, head: [r.cols.map(c => c[0])], body: r.rows.map(x => x.map((v, i) => cell(v, r.cols[i][1]))), foot: t ? [t.map((v, i) => i ? cell(v, r.cols[i][1]) : v)] : [], showFoot: 'lastPage',
+      startY: r.head ? 42 : 37, head: [r.cols.map(c => c[0])], body: r.rows.map(x => x.map((v, i) => cell(v, r.cols[i][1]))), foot: t ? [t.map((v, i) => i ? cell(v, r.cols[i][1]) : v)] : [], showFoot: 'lastPage',
       theme: 'plain', styles: { font: "Body", fontSize: 9, cellPadding: 1.8, lineColor: [228, 221, 205], lineWidth: { bottom: .2 } }, headStyles: { fillColor: [15, 33, 71], textColor: 255, fontStyle: 'bold' }, footStyles: { fontStyle: 'bold' },
       didParseCell: c => { if (num(c.column.index)) c.cell.styles.halign = 'right'; if (c.section === 'body' && (r.strong || []).includes(c.row.index)) c.cell.styles.fontStyle = 'bold'; }
     });
@@ -38,24 +39,51 @@ const Files = {
   receiptTail(s) {
     const t = []; if (s.discount) t.push(['Subtotal', cedis(s.subtotal)], ['Discount', '-' + cedis(s.discount)]);
     t.push(['TOTAL GH₵', cedis(s.total)]); if (s.tendered) t.push(['Cash', cedis(s.tendered)]); if (s.momo) t.push(['Mobile money', cedis(s.momo)]);
+    if (s.card) t.push(['Card', cedis(s.card)]); if (s.card && s.card_ref) t.push(['Card approval', s.card_ref]);
     if (s.change) t.push(['Change', cedis(s.change)]); if (s.credit) t.push(['On credit', cedis(s.credit)]); if (s.refunded) t.push(['Refunded since', cedis(s.refunded)]); return t;
   },
   receiptText(s) {
     return [Core.get('shop'), Core.get('address'), Core.get('phone'), '', `Receipt ${s.id}, ${niceDate(s.ts)} ${s.ts.slice(11, 16)}`, `Served by ${s.staff}`, '', ...s.items.map(i => `${i.name}: ${i.count} ${i.unit} x ${cedis(i.price)} = ${cedis(i.total)}`), '', ...Files.receiptTail(s).map(x => x.join(': ')), '', Core.get('footer')].filter((x, i, a) => x || a[i - 1]).join('\n');
   },
-  async receipt(s) { // 80 mm roll, as long as it needs to be
-    const m = await Files.doc({ unit: 'mm', format: [80, 80] }); m.setFontSize(9);
-    const wrap = (t, w = 70) => t ? m.splitTextToSize(t, w) : [], ops = []; let y = 8;
-    const mid = (t, z, b) => { m.setFont("Body", b ? 'bold' : 'normal').setFontSize(z); wrap(t).forEach(x => { ops.push([x, 40, y, z, b, 'center']); y += z * .45; }); };
-    const pair = (a, b, bold, z = 9) => { m.setFont("Body", bold ? 'bold' : 'normal').setFontSize(z); const w = wrap(a, b ? 48 : 70); if (b) ops.push([b, 75, y, z, bold, 'right']); (w.length ? w : ['']).forEach(x => { ops.push([x, 5, y, z, bold]); y += z * .47; }); };
-    const rule = () => { ops.push([null, y - 2]); y += 3; };
-    mid(Core.get('shop'), 13, 1); mid(Core.get('address'), 9); mid(Core.get('phone'), 9); y += 2;
-    pair(`Receipt ${s.id}`, `${niceDate(s.ts)} ${s.ts.slice(11, 16)}`); pair(`Served by ${s.staff || ''}`, ''); if (s.customer) pair(`Customer: ${s.customer}`, ''); y += 1; rule();
-    Files.receiptLines(s).forEach(l => pair(...l)); rule();
-    Files.receiptTail(s).forEach(l => pair(l[0], l[1], /^TOTAL/.test(l[0]), /^TOTAL/.test(l[0]) ? 12 : 9)); y += 3; mid(Core.get('footer'), 9);
-    const d = await Files.doc({ unit: 'mm', format: [80, Math.max(81, y + 6)] });
-    ops.forEach(o => { if (o[0] === null) d.setDrawColor(150).line(5, o[1], 75, o[1]); else d.setFont("Body", o[4] ? 'bold' : 'normal').setFontSize(o[3]).text(o[0], o[1], o[2], { align: o[5] || 'left' }); });
+  async roll(W, draw) { // 80 or 58 mm roll, as long as it needs to be
+    const M = W < 70 ? 3 : 5, k = W < 70 ? .88 : 1, inner = W - 2 * M, m = await Files.doc({ unit: 'mm', format: [W, W] }); m.setFontSize(9 * k);
+    const wrap = (t, w = inner) => t ? m.splitTextToSize(t, w) : [], ops = []; let y = 8;
+    const mid = (t, z, b) => { z *= k; m.setFont("Body", b ? 'bold' : 'normal').setFontSize(z); wrap(t).forEach(x => { ops.push([x, W / 2, y, z, b, 'center']); y += z * .45; }); };
+    const pair = (a, b, bold, z = 9) => { z *= k; m.setFont("Body", bold ? 'bold' : 'normal').setFontSize(z); const w = wrap(a, b ? inner - 22 * k : inner); if (b) ops.push([b, W - M, y, z, bold, 'right']); (w.length ? w : ['']).forEach(x => { ops.push([x, M, y, z, bold]); y += z * .47; }); };
+    const rule = () => { ops.push([null, y - 2]); y += 3; }, gap = n => { y += n; };
+    draw({ mid, pair, rule, gap });
+    const d = await Files.doc({ unit: 'mm', format: [W, Math.max(W + 1, y + 6)] });
+    ops.forEach(o => { if (o[0] === null) d.setDrawColor(150).line(M, o[1], W - M, o[1]); else d.setFont("Body", o[4] ? 'bold' : 'normal').setFontSize(o[3]).text(o[0], o[1], o[2], { align: o[5] || 'left' }); });
     return b64(d.output('arraybuffer'));
+  },
+  receipt: (s, W = +Core.get('paper', '80')) => Files.roll(W, ({ mid, pair, rule, gap }) => {
+    mid(Core.get('shop'), 13, 1); mid(Core.get('address'), 9); mid(Core.get('phone'), 9); gap(2);
+    pair(`Receipt ${s.id}`, `${niceDate(s.ts)} ${s.ts.slice(11, 16)}`); pair(`Served by ${s.staff || ''}`, ''); if (s.customer) pair(`Customer: ${s.customer}`, ''); gap(1); rule();
+    Files.receiptLines(s).forEach(l => pair(...l)); rule();
+    Files.receiptTail(s).forEach(l => pair(l[0], l[1], /^TOTAL/.test(l[0]), /^TOTAL/.test(l[0]) ? 12 : 9)); gap(3); mid(Core.get('footer'), 9);
+  }),
+  // the label that goes on a parcel: who sent it, how to reach them, who it is for
+  labelParts(o) {
+    return { from: [Core.get('address'), Core.get('phone'), Core.get('email')].filter(Boolean), to: [o.name, o.phone, o.fulfil === 'delivery' ? o.address : 'Pickup at the pharmacy'], items: o.items.filter(i => i.p).map(i => `${i.count} x ${Core.label(i.p)} (${i.mode === 'pack' ? i.p.pack : i.p.unit})`), no: `Order ${o.id}${o.ref ? `, ${o.source} ${o.ref}` : ''}`, end: ['Our pharmacist will phone you about your medicines.', 'Read the leaflet before you use them.'] };
+  },
+  label: (o, W = +Core.get('paper', '80')) => Files.roll(W, ({ mid, pair, rule, gap }) => {
+    const x = Files.labelParts(o); mid(Core.get('shop'), 13, 1); x.from.forEach(t => mid(t, 9)); gap(2); rule(); pair(x.no, ''); x.to.forEach((t, i) => pair(t, '', !i, i ? 10 : 12)); gap(1); rule(); x.items.forEach(t => pair(t, '')); gap(2); x.end.forEach(t => mid(t, 8));
+  }),
+  labelSlip(o) {
+    const x = Files.labelParts(o), mid = (t, c = '') => `<div class="c ${c}">${h(t)}</div>`;
+    return mid(Core.get('shop'), 'shop') + x.from.map(t => mid(t)).join('') + `<hr><div>${h(x.no)}</div>` + x.to.map((t, i) => `<div class="${i ? '' : 'tot'}">${h(t)}</div>`).join('') + '<hr>' + x.items.map(t => `<div>${h(t)}</div>`).join('') + x.end.map(t => mid(t, 'end')).join('');
+  },
+  // The same receipt as a web page, for a computer's receipt printer.
+  slip(s) {
+    const row = (a, b, c = '') => `<div class="r ${c}"><span>${h(a)}</span><span>${h(b)}</span></div>`, mid = (t, c = '') => t ? `<div class="c ${c}">${h(t)}</div>` : '';
+    return mid(Core.get('shop'), 'shop') + mid(Core.get('address')) + mid(Core.get('phone')) + row(`Receipt ${s.id}`, `${niceDate(s.ts)} ${s.ts.slice(11, 16)}`) + `<div>Served by ${h(s.staff || '')}</div>${s.customer ? `<div>Customer: ${h(s.customer)}</div>` : ''}<hr>` +
+      s.items.map(i => `<div>${h(i.name)}</div>${row(`${i.count} ${i.unit} x ${cedis(i.price)}`, cedis(i.total), 'in')}`).join('') + '<hr>' + Files.receiptTail(s).map(([a, b]) => row(a, b, /^TOTAL/.test(a) ? 'tot' : '')).join('') + mid(Core.get('footer'), 'end');
+  },
+  printSlip(html, W) {
+    $('#slip')?.remove(); const e = document.createElement('div'); e.id = 'slip'; e.className = W < 70 ? 'w58' : 'w80'; e.innerHTML = html; document.body.append(e);
+    const st = $('#slipsize') || document.head.appendChild(Object.assign(document.createElement('style'), { id: 'slipsize' }));
+    st.textContent = `@page{size:${W}mm ${Math.max(W + 1, Math.ceil(e.offsetHeight * 25.4 / 96) + 8)}mm;margin:0}`; // paper only as long as the receipt
+    document.body.classList.add('printing'); addEventListener('afterprint', () => document.body.classList.remove('printing'), { once: true }); window.print();
   },
 
   // ---- minimal .xlsx (stored zip) ----

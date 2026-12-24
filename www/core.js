@@ -16,8 +16,8 @@ const DB = {
     try { const r = f(); ok = true; return r; } finally { DB.depth = 0; chk(NB.end(ok)); }
   }
 };
-const SCHEMA_VERSION = 2;
-const TABLES = ['settings', 'users', 'products', 'suppliers', 'customers', 'batches', 'movements', 'sales', 'sale_items', 'sale_batches', 'returns', 'return_items', 'purchases', 'supplier_ledger', 'customer_payments', 'expenses', 'closings', 'audit'];
+const SCHEMA_VERSION = 4;
+const TABLES = ['settings', 'users', 'products', 'suppliers', 'customers', 'batches', 'movements', 'sales', 'sale_items', 'sale_batches', 'returns', 'return_items', 'purchases', 'supplier_ledger', 'customer_payments', 'expenses', 'closings', 'audit', 'online_orders'];
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, k TEXT UNIQUE, v TEXT);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, salt TEXT, hash TEXT, active INTEGER DEFAULT 1);
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, credit_limit INTEGER DEFAULT 0, note TEXT, active INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, batch_no TEXT, expiry TEXT NOT NULL, cost REAL NOT NULL, purchase_id INTEGER, created TEXT);
 CREATE TABLE IF NOT EXISTS movements(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, product_id INTEGER NOT NULL, batch_id INTEGER NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, ref INTEGER, note TEXT, user_id INTEGER);
-CREATE TABLE IF NOT EXISTS sales(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, customer_id INTEGER, subtotal INTEGER, discount INTEGER, total INTEGER, cash INTEGER, momo INTEGER, credit INTEGER, tendered INTEGER, change INTEGER, momo_ref TEXT, patient TEXT, prescriber TEXT, user_id INTEGER);
+CREATE TABLE IF NOT EXISTS sales(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, customer_id INTEGER, subtotal INTEGER, discount INTEGER, total INTEGER, cash INTEGER, momo INTEGER, credit INTEGER, tendered INTEGER, change INTEGER, momo_ref TEXT, patient TEXT, prescriber TEXT, user_id INTEGER, card INTEGER DEFAULT 0, card_ref TEXT);
 CREATE TABLE IF NOT EXISTS sale_items(id INTEGER PRIMARY KEY, sale_id INTEGER NOT NULL, product_id INTEGER NOT NULL, name TEXT, class TEXT, unit TEXT, count INTEGER, qty INTEGER, price INTEGER, total INTEGER, net INTEGER);
 CREATE TABLE IF NOT EXISTS sale_batches(id INTEGER PRIMARY KEY, sale_item_id INTEGER NOT NULL, batch_id INTEGER NOT NULL, qty INTEGER, cost REAL);
 CREATE TABLE IF NOT EXISTS returns(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, sale_id INTEGER NOT NULL, amount INTEGER, method TEXT, reason TEXT, user_id INTEGER);
@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, s
 CREATE TABLE IF NOT EXISTS supplier_ledger(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, supplier_id INTEGER NOT NULL, purchase_id INTEGER, type TEXT, amount INTEGER, method TEXT, user_id INTEGER);
 CREATE TABLE IF NOT EXISTS customer_payments(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, customer_id INTEGER NOT NULL, amount INTEGER, method TEXT, user_id INTEGER);
 CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, category TEXT, amount INTEGER, method TEXT, note TEXT, user_id INTEGER);
-CREATE TABLE IF NOT EXISTS closings(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, day TEXT, opening INTEGER, exp_cash INTEGER, exp_momo INTEGER, cash INTEGER, momo INTEGER, note TEXT, user_id INTEGER);
+CREATE TABLE IF NOT EXISTS closings(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, day TEXT, opening INTEGER, exp_cash INTEGER, exp_momo INTEGER, cash INTEGER, momo INTEGER, note TEXT, user_id INTEGER, exp_card INTEGER DEFAULT 0, card INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS online_orders(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, source TEXT, ref TEXT, name TEXT, phone TEXT, fulfil TEXT, address TEXT, lines TEXT, status TEXT, patient TEXT, prescriber TEXT, facility TEXT, checked_by INTEGER, checked_ts TEXT, courier TEXT, sent_ts TEXT, received_by TEXT, done_ts TEXT, counsel_by INTEGER, counsel_ts TEXT, counsel_note TEXT, sale_id INTEGER, cancel_reason TEXT, note TEXT, user_id INTEGER);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, user_id INTEGER, action TEXT, detail TEXT);
 CREATE INDEX IF NOT EXISTS i1 ON movements(product_id, qty);
 CREATE INDEX IF NOT EXISTS i2 ON movements(batch_id, qty);
@@ -73,7 +74,10 @@ const Core = {
   need(p) { if (!Core.can(p)) fail('Your role does not allow this. Ask the owner.'); },
   init() {
     SCHEMA.split(';').forEach(s => s.trim() && DB.run(s.trim()));
-    if (!DB.q('PRAGMA table_info(products)').some(c => c.name === 'ref')) DB.run('ALTER TABLE products ADD COLUMN ref TEXT'); // version 1 databases
+    const add = (t, c, type) => { if (!DB.q(`PRAGMA table_info(${t})`).some(x => x.name === c)) DB.run(`ALTER TABLE ${t} ADD COLUMN ${c} ${type}`); };
+    add('products', 'ref', 'TEXT'); // version 1 databases
+    add('sales', 'card', 'INTEGER DEFAULT 0'); add('sales', 'card_ref', 'TEXT'); add('closings', 'exp_card', 'INTEGER DEFAULT 0'); add('closings', 'card', 'INTEGER DEFAULT 0'); // version 2
+    add('products', 'maker', 'TEXT'); // version 3
   },
   get: (k, d = '') => { const r = DB.one('SELECT v FROM settings WHERE k=?', k); return r ? r.v : d; },
   set(k, v) { DB.run('DELETE FROM settings WHERE k=?', k); DB.ins('settings', { k, v: String(v) }); },
@@ -186,11 +190,17 @@ const Core = {
 
   // ---------- selling ----------
   linePrice: (p, mode) => mode === 'pack' ? (p.pack_price || p.price * p.pack_size) : p.price,
-  sell({ lines, discount = 0, cash = 0, momo = 0, customer_id = null, patient = '', prescriber = '', momo_ref = '' }) {
+  sell({ lines, discount = 0, cash = 0, momo = 0, card = 0, customer_id = null, patient = '', prescriber = '', momo_ref = '', card_ref = '', order_id = null }) {
     Core.need('sell');
     if (!lines.length) fail('The basket is empty.');
-    if (cash < 0 || momo < 0 || discount < 0) fail('Amounts cannot be negative.');
+    if (cash < 0 || momo < 0 || card < 0 || discount < 0) fail('Amounts cannot be negative.');
+    if (/\d{13,19}/.test(String(card_ref).replace(/[\s-]/g, ''))) fail('Do not type the card number. Enter the approval code from the slip.');
     return DB.tx(() => {
+      if (order_id) { // an online order is sold exactly as the pharmacist passed it
+        const o = DB.one('SELECT * FROM online_orders WHERE id=?', order_id);
+        if (!o || o.sale_id || !['checked', 'packed', 'sent'].includes(o.status)) fail('This order cannot be paid now. The pharmacist check comes first, and an order is paid once.');
+        lines = JSON.parse(o.lines); patient = o.patient || ''; prescriber = o.prescriber || '';
+      }
       const items = lines.map(l => {
         const p = Core.product(l.product_id);
         if (!p || !p.active) fail('A product in the basket no longer exists.');
@@ -198,6 +208,8 @@ const Core = {
         const pack = l.mode === 'pack', price = Core.linePrice(p, l.mode);
         return { p, count: l.count, qty: l.count * (pack ? p.pack_size : 1), unit: pack ? p.pack : p.unit, price, total: price * l.count };
       });
+      const wanted = {}, held = Core.reservedMap(order_id); items.forEach(i => wanted[i.p.id] = (wanted[i.p.id] || 0) + i.qty);
+      for (const i of items) if (held[i.p.id] && wanted[i.p.id] > i.p.sellable - held[i.p.id]) fail(`${held[i.p.id]} of ${Core.label(i.p)} set aside for online orders, ${Math.max(0, i.p.sellable - held[i.p.id])} free to sell.`);
       if (items.some(i => i.p.class === 'CD')) Core.need('controlled');
       if (items.some(i => i.p.class === 'CD' || i.p.class === 'POM') && (!patient || !prescriber)) fail('Prescription medicines need the patient and prescriber names.');
       const subtotal = items.reduce((a, i) => a + i.total, 0);
@@ -206,13 +218,15 @@ const Core = {
       if (!Core.can('*') && discount > Math.floor(subtotal * max / 100)) fail(`You can give up to ${max}% discount. Ask the owner.`);
       const total = subtotal - discount;
       if (momo > total) fail('Mobile money is more than the total.');
-      const kept = Math.min(cash, total - momo), credit = total - momo - kept, change = cash - kept;
+      if (momo + card > total) fail(card > total ? 'The card amount is more than the total.' : 'Card and mobile money together are more than the total.');
+      if (cash - total > 1000000) fail('The cash received looks wrong. Check the amount.'); // a barcode scanned into the box
+      const kept = Math.min(cash, total - momo - card), credit = total - momo - card - kept, change = cash - kept;
       if (credit) {
         if (!customer_id) fail(`${money(credit)} is still unpaid. Choose a customer to sell on credit.`);
         const c = Core.customer(customer_id);
         if (c.balance + credit > c.credit_limit) fail(`${c.name} can owe up to ${money(c.credit_limit)} and already owes ${money(c.balance)}.`);
       }
-      const id = DB.ins('sales', { ts: now(), customer_id, subtotal, discount, total, cash: kept, momo, credit, tendered: cash, change, momo_ref, patient, prescriber, user_id: Core.user.id });
+      const id = DB.ins('sales', { ts: now(), customer_id, subtotal, discount, total, cash: kept, momo, credit, tendered: cash, change, momo_ref, patient, prescriber, user_id: Core.user.id, card, card_ref });
       let left = discount, base = subtotal;
       for (const i of items) {
         const d = base ? Math.round(left * i.total / base) : 0; left -= d; base -= i.total;
@@ -227,10 +241,18 @@ const Core = {
         }
         if (want) fail(`Not enough ${Core.label(i.p)} in date: ${i.qty - want} available, ${i.qty} needed.`);
       }
+      if (order_id) DB.upd('online_orders', order_id, { sale_id: id });
       Core.log('Sale', `No. ${id}, ${money(total)}${discount ? `, discount ${money(discount)}` : ''}${credit ? `, on credit ${money(credit)}` : ''}`);
       return id;
     });
   },
+  // stock promised to online orders that have passed the pharmacist but are not yet sold
+  reservedMap(except) {
+    const m = {};
+    for (const o of DB.q("SELECT id, lines FROM online_orders WHERE sale_id IS NULL AND status IN ('checked','packed','sent')")) if (o.id !== except) for (const l of JSON.parse(o.lines)) m[l.product_id] = (m[l.product_id] || 0) + l.qty;
+    return m;
+  },
+  reserved: (pid, except) => Core.reservedMap(except)[pid] || 0,
   sale(id) {
     const s = DB.one('SELECT s.*, u.name staff, c.name customer FROM sales s LEFT JOIN users u ON u.id=s.user_id LEFT JOIN customers c ON c.id=s.customer_id WHERE s.id=?', id);
     s.items = DB.q('SELECT i.*, COALESCE((SELECT SUM(qty) FROM return_items r WHERE r.sale_item_id=i.id),0) returned, COALESCE((SELECT SUM(amount) FROM return_items r WHERE r.sale_item_id=i.id),0) refunded FROM sale_items i WHERE sale_id=?', id);
@@ -251,6 +273,7 @@ const Core = {
       }
       if (!plan.length) fail('Enter how many are coming back.');
       if (method === 'credit') { if (!s.customer_id) fail('This sale has no customer account.'); if (Core.customer(s.customer_id).balance < amount) fail('The customer owes less than this refund. Refund in cash or mobile money.'); }
+      if (method === 'card') { const left = (s.card || 0) - DB.val("SELECT COALESCE(SUM(amount),0) FROM returns WHERE sale_id=? AND method='card'", sale_id); if (amount > left) fail(left > 0 ? `Only ${money(left)} of this sale can go back to the card. Return fewer items, or refund another way.` : 'Nothing more can go back to the card. Refund another way.'); }
       const rid = DB.ins('returns', { ts: now(), sale_id, amount, method, reason, user_id: Core.user.id });
       for (const l of plan) {
         let want = l.qty, first = true;
@@ -265,6 +288,30 @@ const Core = {
       return amount;
     });
   },
+
+  // ---------- sales on hold, quick picks ----------
+  held: () => JSON.parse(Core.get('held', '[]')),
+  hold(lines) {
+    Core.need('sell'); if (!lines.length) fail('The basket is empty.');
+    const list = Core.held(); if (list.length >= 30) fail('30 sales are already on hold. Finish or delete some first.');
+    const x = { id: Math.max(Date.now(), ...list.map(l => l.id + 1)), ts: now(), by: Core.user.name, lines };
+    DB.tx(() => Core.set('held', JSON.stringify([...list, x]))); return x.id;
+  },
+  unhold(id, deleted) {
+    Core.need('sell'); const list = Core.held(), x = list.find(l => l.id === id); if (!x) fail('That sale is no longer on hold.');
+    DB.tx(() => { Core.set('held', JSON.stringify(list.filter(l => l.id !== id))); if (deleted) Core.log('Held sale deleted', `Held by ${x.by} at ${x.ts.slice(11, 16)}`); }); return x.lines;
+  },
+  // what sold most in the last 30 days, topped up with other stock so a new shop still has buttons
+  quick(n) {
+    const top = DB.q("SELECT product_id FROM movements WHERE type='sale' AND ts>=? GROUP BY product_id ORDER BY COUNT(*) DESC LIMIT ?", addDays(today(), -30), n).map(r => Core.product(r.product_id)).filter(p => p && p.active && p.sellable > 0);
+    if (top.length < n) { // one pass over the ledger, so a long product list stays quick to tap through
+      const have = new Set(top.map(p => p.id));
+      for (const r of DB.q("SELECT id FROM products WHERE active=1 AND id IN (SELECT m.product_id FROM movements m JOIN batches b ON b.id=m.batch_id WHERE b.expiry>=? GROUP BY m.product_id HAVING SUM(m.qty)>0) ORDER BY name COLLATE NOCASE LIMIT ?", today(), n)) { if (top.length >= n) break; if (!have.has(r.id)) top.push(Core.product(r.id)); }
+    }
+    return top;
+  },
+  // notes a customer is likely to hand over for this amount
+  tenders: t => t > 0 ? [...new Set([500, 1000, 2000, 5000, 10000, 20000].map(n => Math.ceil(t / n) * n))].filter(v => v > t).slice(0, 4) : [],
 
   // ---------- customers and suppliers ----------
   custSql: `SELECT c.*, COALESCE((SELECT SUM(credit) FROM sales s WHERE s.customer_id=c.id),0)-COALESCE((SELECT SUM(amount) FROM customer_payments p WHERE p.customer_id=c.id),0)
@@ -331,7 +378,7 @@ const Core = {
   R: (a, b) => [a + ' 00:00:00', b + ' 23:59:59'],
   summary(a, b) {
     const r = Core.R(a, b), v = (s) => DB.val(s, ...r) || 0;
-    const o = DB.one('SELECT COUNT(*) n, COALESCE(SUM(total),0) sales, COALESCE(SUM(discount),0) discount, COALESCE(SUM(cash),0) cash, COALESCE(SUM(momo),0) momo, COALESCE(SUM(credit),0) credit FROM sales WHERE ts BETWEEN ? AND ?', ...r);
+    const o = DB.one('SELECT COUNT(*) n, COALESCE(SUM(total),0) sales, COALESCE(SUM(discount),0) discount, COALESCE(SUM(cash),0) cash, COALESCE(SUM(momo),0) momo, COALESCE(SUM(card),0) card, COALESCE(SUM(credit),0) credit FROM sales WHERE ts BETWEEN ? AND ?', ...r);
     o.refunds = v('SELECT SUM(amount) FROM returns WHERE ts BETWEEN ? AND ?');
     o.revenue = o.sales - o.refunds;
     o.cogs = Math.round(v('SELECT SUM(b.qty*b.cost) FROM sale_batches b JOIN sale_items i ON i.id=b.sale_item_id JOIN sales s ON s.id=i.sale_id WHERE s.ts BETWEEN ? AND ?')
@@ -348,10 +395,10 @@ const Core = {
     const o = { sales: v(`SELECT SUM(${m}) FROM sales WHERE ts BETWEEN ? AND ?`), debts: v(`SELECT SUM(amount) FROM customer_payments WHERE ${w}`), refunds: v(`SELECT SUM(amount) FROM returns WHERE ${w}`), expenses: v(`SELECT SUM(amount) FROM expenses WHERE ${w}`), suppliers: -v(`SELECT SUM(amount) FROM supplier_ledger WHERE ${w}`) };
     o.net = o.sales + o.debts - o.refunds - o.expenses - o.suppliers; return o;
   },
-  closeDay({ opening, cash, momo, note }) {
-    Core.need('*'); const d = today(), exp_cash = opening + Core.till(d, 'cash').net, exp_momo = Core.till(d, 'momo').net;
-    DB.tx(() => { DB.run('DELETE FROM closings WHERE day=?', d); DB.ins('closings', { ts: now(), day: d, opening, exp_cash, exp_momo, cash, momo, note, user_id: Core.user.id }); Core.log('Day closed', `Cash difference ${money(cash - exp_cash)}, mobile money difference ${money(momo - exp_momo)}`); });
-    return { cash: cash - exp_cash, momo: momo - exp_momo };
+  closeDay({ opening, cash, momo, card = 0, note }) {
+    Core.need('*'); const d = today(), exp_cash = opening + Core.till(d, 'cash').net, exp_momo = Core.till(d, 'momo').net, exp_card = Core.till(d, 'card').net, cd = exp_card || card;
+    DB.tx(() => { DB.run('DELETE FROM closings WHERE day=?', d); DB.ins('closings', { ts: now(), day: d, opening, exp_cash, exp_momo, cash, momo, note, user_id: Core.user.id, exp_card, card }); Core.log('Day closed', `Cash difference ${money(cash - exp_cash)}, mobile money difference ${money(momo - exp_momo)}${cd ? `, card difference ${money(card - exp_card)}` : ''}`); });
+    return { cash: cash - exp_cash, momo: momo - exp_momo, ...(cd ? { card: card - exp_card } : {}) };
   },
 
   // ---------- reports: every report is {title, cols:[[heading,type]], rows, total} ----------
@@ -369,7 +416,7 @@ const Core = {
   },
   reports: {
     profit: { name: 'Profit and loss', owner: 1, range: 1, f(a, b) { const s = Core.summary(a, b); return { cols: [['', 't'], ['GHS', 'm']], rows: [['Sales', s.sales], ['Refunds', -s.refunds], ['Net sales', s.revenue], ['Cost of goods sold', -s.cogs], ['Gross profit', s.gross], ['Expired, damaged and missing stock', -s.losses], ['Expenses', -s.expenses], ['Net profit', s.net]], strong: [2, 4, 7] }; } },
-    daily: { name: 'Sales by day', owner: 1, range: 1, f(a, b) { const rows = DB.q('SELECT substr(ts,1,10) d, COUNT(*) n, SUM(cash) c, SUM(momo) m, SUM(credit) k, SUM(total) t FROM sales WHERE ts BETWEEN ? AND ? GROUP BY d ORDER BY d', ...Core.R(a, b)); return { cols: [['Day', 'd'], ['Sales', 'i'], ['Cash', 'm'], ['MoMo', 'm'], ['Credit', 'm'], ['Total', 'm']], rows: rows.map(r => [r.d, r.n, r.c, r.m, r.k, r.t]), sum: 1, chart: rows.map(r => [r.d, r.t]) }; } },
+    daily: { name: 'Sales by day', owner: 1, range: 1, f(a, b) { const rows = DB.q('SELECT substr(ts,1,10) d, COUNT(*) n, SUM(cash) c, SUM(momo) m, SUM(card) x, SUM(credit) k, SUM(total) t FROM sales WHERE ts BETWEEN ? AND ? GROUP BY d ORDER BY d', ...Core.R(a, b)), cd = rows.some(r => r.x); return { cols: [['Day', 'd'], ['Sales', 'i'], ['Cash', 'm'], ['MoMo', 'm'], ...(cd ? [['Card', 'm']] : []), ['Credit', 'm'], ['Total', 'm']], rows: rows.map(r => [r.d, r.n, r.c, r.m, ...(cd ? [r.x] : []), r.k, r.t]), sum: 1, chart: rows.map(r => [r.d, r.t]) }; } },
     monthly: { name: 'Month by month', owner: 1, f() { const ms = DB.q('SELECT DISTINCT substr(ts,1,7) m FROM sales UNION SELECT DISTINCT substr(ts,1,7) FROM expenses ORDER BY m DESC LIMIT 24').map(r => r.m); return { cols: [['Month', 't'], ['Net sales', 'm'], ['Gross profit', 'm'], ['Losses', 'm'], ['Expenses', 'm'], ['Net profit', 'm']], rows: ms.map(m => { const s = Core.summary(m + '-01', monthEnd(m)); return [m, s.revenue, s.gross, s.losses, s.expenses, s.net]; }), sum: 1 }; } },
     products: { name: 'Best sellers and margins', owner: 1, range: 1, f(a, b) {
       const r = Core.R(a, b), m = {};
@@ -384,7 +431,7 @@ const Core = {
     slow: { name: 'Slow-moving stock', f() { const s = addDays(today(), -60) + ' 00:00:00'; const act = new Set(DB.q("SELECT DISTINCT product_id FROM movements WHERE type='sale' AND ts>=?", s).map(r => r.product_id)); return { cols: [['Product', 't'], ['Units', 'i'], ['Last sold', 'd']], rows: Core.products('p.active=1 AND p.created<?', s).filter(p => p.stock > 0 && !act.has(p.id)).map(p => [Core.label(p), p.stock, (DB.val("SELECT MAX(ts) FROM movements WHERE type='sale' AND product_id=?", p.id) || '').slice(0, 10)]), note: 'Products added over 60 days ago with stock and no sale in the last 60 days.' }; } },
     rx: { name: 'Prescription register', range: 1, f(a, b) { return { cols: [['Date', 't'], ['Medicine', 't'], ['Class', 't'], ['Units', 'i'], ['Patient', 't'], ['Prescriber', 't'], ['Batch', 't'], ['Dispensed by', 't']], rows: DB.q("SELECT s.ts, i.name, i.class, b.qty, s.patient, s.prescriber, x.batch_no, u.name staff FROM sale_items i JOIN sales s ON s.id=i.sale_id JOIN sale_batches b ON b.sale_item_id=i.id JOIN batches x ON x.id=b.batch_id JOIN users u ON u.id=s.user_id WHERE i.class IN ('POM','CD') AND s.ts BETWEEN ? AND ? ORDER BY s.ts", ...Core.R(a, b)).map(r => [r.ts.slice(0, 16), r.name, r.class, r.qty, r.patient, r.prescriber, r.batch_no, r.staff]) }; } },
     debts: { name: 'Customer debts', owner: 1, f() { return { cols: [['Customer', 't'], ['Phone', 't'], ['Owes', 'm']], sum: 1, rows: Core.customers().filter(c => c.balance).map(c => [c.name, c.phone || '', c.balance]) }; } },
-    closings: { name: 'Day-end cash checks', owner: 1, range: 1, f(a, b) { return { cols: [['Day', 'd'], ['Cash expected', 'm'], ['Cash counted', 'm'], ['Difference', 'm'], ['MoMo difference', 'm']], rows: DB.q('SELECT * FROM closings WHERE day BETWEEN ? AND ? ORDER BY day', a, b).map(r => [r.day, r.exp_cash, r.cash, r.cash - r.exp_cash, r.momo - r.exp_momo]) }; } }
+    closings: { name: 'Day-end cash checks', owner: 1, range: 1, f(a, b) { const x = DB.q('SELECT * FROM closings WHERE day BETWEEN ? AND ? ORDER BY day', a, b), cd = x.some(r => r.exp_card || r.card); return { cols: [['Day', 'd'], ['Cash expected', 'm'], ['Cash counted', 'm'], ['Difference', 'm'], ['MoMo difference', 'm'], ...(cd ? [['Card difference', 'm']] : [])], rows: x.map(r => [r.day, r.exp_cash, r.cash, r.cash - r.exp_cash, r.momo - r.exp_momo, ...(cd ? [(r.card || 0) - (r.exp_card || 0)] : [])]) }; } }
   },
 
   // ---------- backup ----------

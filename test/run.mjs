@@ -8,7 +8,7 @@ const errs = []; p.on('pageerror', e => errs.push('PAGE ' + e.message)); p.on('c
 p.setDefaultTimeout(6000);
 let html = fs.readFileSync(W + '/index.html', 'utf8').replace('<script src="drugs.js"></script>', '').replace('<script src="core.js">', '<script src="/sql/sql-asm.js"></script><script>' + fs.readFileSync(ROOT + 'test/mock.js', 'utf8') + '</script><script>window.Native=null</script><script src="core.js">');
 // sql.js initialises asynchronously, so load the app scripts after it is ready
-html = html.replace(/<script>window.Native=null[\s\S]*<\/body>/, `<script>initSqlJs().then(async S=>{window.Native=mkNative(new S.Database());for(const s of ['drugs.js','core.js','guide.js','files.js','app.js'])await new Promise(r=>{const e=document.createElement('script');e.src=s;e.onload=r;document.body.append(e)});window.ready=1})</script></body>`);
+html = html.replace(/<script>window.Native=null[\s\S]*<\/body>/, `<script>initSqlJs().then(async S=>{window.Native=mkNative(new S.Database());for(const s of ['drugs.js','core.js','guide.js','files.js','online.js','app.js'])await new Promise(r=>{const e=document.createElement('script');e.src=s;e.onload=r;document.body.append(e)});window.ready=1})</script></body>`);
 await p.route('**/test.html', r => r.fulfill({ contentType: 'text/html', body: html }));
 await p.goto('http://localhost:8123/test.html'); await p.waitForFunction('window.ready');
 let ok = 0, bad = 0; const eq = (n, a, b) => { if (JSON.stringify(a) === JSON.stringify(b)) ok++; else { bad++; console.log('FAIL', n, 'got', JSON.stringify(a), 'want', JSON.stringify(b)); } };
@@ -106,7 +106,7 @@ const reps = await ev(() => Object.keys(Core.reports)); for (const k of reps) { 
 await ev(() => { App.tab('more'); App.go('sale', 1); }); await T('Return items'); await shot('14return'); await T('×').catch(() => { });
 await ev(() => App.closeAll());
 await ev(() => App.tab('home')); await p.waitForTimeout(100); await shot('15home2');
-const over = await ev(() => { const r = []; for (const v of Object.keys(Views)) { if (['product', 'sale', 'customer', 'supplier', 'purchase', 'report'].includes(v)) continue; App.stack = [{ v: 'home' }, { v }]; App.render(); const m = $('main'); if (m.scrollWidth > m.clientWidth + 1) r.push(v); } return r; }); eq('no sideways overflow', over, []);
+const over = await ev(() => { const r = []; for (const v of Object.keys(Views)) { if (['product', 'sale', 'customer', 'supplier', 'purchase', 'report', 'order'].includes(v)) continue; App.stack = [{ v: 'home' }, { v }]; App.render(); const m = $('main'); if (m.scrollWidth > m.clientWidth + 1) r.push(v); } return r; }); eq('no sideways overflow', over, []);
 // XSS / odd names
 await ev(() => { Core.saveCustomer(0, { name: '<img src=x onerror=window.hacked=1>', phone: '"' }); App.stack = [{ v: 'home' }, { v: 'customers' }]; App.render(); }); await p.waitForTimeout(150); eq('escaped', await ev(() => window.hacked), undefined);
 // lock, wrong PIN, cashier view, recovery

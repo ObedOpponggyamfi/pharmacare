@@ -65,3 +65,28 @@ label.ck{display:flex;gap:12px;align-items:center;min-height:48px}label.ck input
 .fake{flex:1;min-width:0;min-height:50px;padding:10px 12px;border:1.5px solid #B9B4A6;border-radius:8px;background:#fff;font-size:17px;color:#6B7080}
 .camb{flex:none;display:flex;gap:8px;padding:0 12px 14px;background:#000}.camb .btn{flex:1;padding:8px 6px;font-size:15px;line-height:1.2;background:#1B305E}.ib.lit{background:var(--gold);color:var(--navy)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* till */
+.hb{color:#fff;border:1.5px solid var(--gold);border-radius:8px;padding:6px 10px;font-size:14px;font-weight:600;min-height:40px;white-space:nowrap}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.tile{display:flex;flex-direction:column;justify-content:space-between;gap:6px;min-height:80px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;overflow-wrap:anywhere;line-height:1.25}.tile:active{background:var(--tint)}.tile:hover{border-color:var(--navy)}.tile b{color:var(--navy)}
+body.till-on #app{max-width:1280px;margin-inline:auto}
+body.till-on #app>main{display:flex;padding:0;overflow:hidden}
+body.till-on #toast{right:auto;margin:0;left:max(16px,calc(50% - 624px));max-width:420px}
+.till{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(380px,1fr);grid-template-rows:minmax(0,1fr);width:100%}
+.till>section{display:flex;flex-direction:column;min-height:0;min-width:0;padding:16px}
+.till .scroll{flex:1;min-height:0;overflow-y:auto}
+.till>.basket{background:#fff;border-left:1px solid var(--line)}
+.till .basket .kv.big{border-top:2px solid var(--navy);margin-top:0;font-size:30px;align-items:center}.till .basket .kv.big .small{font-weight:400}
+.till .basket .btns{margin:10px 0 0}.till .basket .btns .alt{flex:1 1 90px}.till .basket .btns .pay2{flex:3 1 180px}
+.line.new{animation:lit 1s ease-out}@keyframes lit{from{background:#F1E4BC}}
+.keys{margin-top:10px;text-align:center}kbd{font:600 12px Plex,sans-serif;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;margin-left:8px;background:var(--paper);color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.takings dl.four{grid-template-columns:repeat(2,auto);row-gap:10px}
+table.tight{font-size:14px}table.tight td,table.tight th{padding-right:8px}table.tight td:last-child,table.tight th:last-child{padding-right:0}
+/* receipt on a computer's printer */
+#slip{position:absolute;left:-9999px;top:0;width:72mm;padding:2mm 0;font:12px/1.35 Plex,Arial,sans-serif;color:#000;background:#fff;overflow-wrap:anywhere}
+#slip.w58{width:48mm;font-size:11px}
+#slip .c{text-align:center}#slip .shop{font-size:1.4em;font-weight:700}#slip .r{display:flex;justify-content:space-between;gap:8px}#slip .r span:last-child{text-align:right;white-space:nowrap}#slip .in{padding-left:2mm}#slip .tot{font-size:1.3em;font-weight:700}#slip .end{margin-top:2mm}#slip hr{border:0;border-top:1px dashed #000;margin:1.5mm 0}
+@media print{html,body{height:auto}body.printing{overflow:visible;background:#fff}body.printing>*:not(#slip){display:none!important}body.printing #slip{position:static;margin:0 auto}}
+#quick{flex-wrap:wrap;overflow:visible}

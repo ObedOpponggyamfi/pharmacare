@@ -20,6 +20,7 @@ public class ShareProvider extends ContentProvider {
     if (n.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     if (n.endsWith(".jpg")) return "image/jpeg";
     if (n.endsWith(".csv")) return "text/csv";
+    if (n.endsWith(".html")) return "text/html";
     if (n.endsWith(".json")) return "application/json";
     return "application/octet-stream";
   }
